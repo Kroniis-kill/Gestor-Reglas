@@ -19,23 +19,38 @@ const T = {
 
 const STORAGE_KEY = "discipline-state-v1"; // storage version 1
 
+function ensureCategories(rules, phase) {
+  if (!rules) return [];
+  return rules.map((r, i) => {
+    if (r.category) return r;
+    // Guess category based on text content
+    let category = "pre";
+    const text = (r.text || "").toLowerCase();
+    if (text.includes("reversal") || text.includes("sweep") || text.includes("mss") || text.includes("1:2")) {
+      category = "reversal";
+    } else if (text.includes("continuación") || text.includes("rango") || text.includes("retroceso")) {
+      category = "continuation";
+    } else if (text.includes("aceleración") || text.includes("protección") || text.includes("límite diario") || text.includes("regla maestra") || text.includes("pérdida diaria") || text.includes("límite de pérdida")) {
+      category = "post";
+    } else if (i >= 11) {
+      category = "post";
+    }
+    return { ...r, category };
+  });
+}
+
 function defaultRules(phase) {
   return [
-    { id: `${phase}-1`, text: "Sesgo HTF claro (si no es claro, no se opera)", active: true },
-    { id: `${phase}-2`, text: "Definir draw on liquidity (si no se sabe hacia dónde es atraído el precio, no se opera)", active: true },
-    { id: `${phase}-3`, text: "Elegir un solo escenario principal del día (Continuación o Reversal)", active: true },
-    { id: `${phase}-4`, text: "Reversal: Sweep de liquidez limpio en 15M", active: true },
-    { id: `${phase}-5`, text: "Reversal: Confirmación estructural (MSS) en 5M o 1M con displacement fuerte", active: true },
-    { id: `${phase}-6`, text: "Reversal: RR mínimo obligatorio de 1:2", active: true },
-    { id: `${phase}-7`, text: "Continuación: Evitar el modelo si el mercado está en rango", active: true },
-    { id: `${phase}-8`, text: "Continuación: Retroceso profundo del impulso (mínimo 50%, ideal 62%-79%)", active: true },
-    { id: `${phase}-9`, text: "Protocolo NY: No operar si abre sin expansión en 15-30 minutos", active: true },
-    { id: `${phase}-10`, text: "Protocolo SMT: No operar si el S&P contradice al NASDAQ", active: true },
-    { id: `${phase}-11`, text: "Protocolo Noticias: No operar ante fatiga, emoción o noticias de alto impacto", active: true },
-    { id: `${phase}-12`, text: "Riesgo Aceleración: recalcular lotaje sobre Balance Total Actual", active: true },
-    { id: `${phase}-13`, text: "Riesgo Protección: mantener riesgo en $ tras pérdida (escalón anterior)", active: true },
-    { id: `${phase}-14`, text: "Límite Diario: Máximo 1 trade perdido al día con apagado obligatorio", active: true },
-    { id: `${phase}-15`, text: "Regla Maestra: No hay trade si falta una sola pieza del sistema", active: true },
+    { id: `${phase}-1`, text: "¿Sesgo HTF claro? (si no es claro, no se opera)", active: true, category: "pre" },
+    { id: `${phase}-2`, text: "¿Definiste el Draw on Liquidity (DOL)? (saber hacia dónde es atraído el precio)", active: true, category: "pre" },
+    { id: `${phase}-4`, text: "¿Sweep de liquidez limpio en 15M?", active: true, category: "reversal" },
+    { id: `${phase}-5`, text: "¿Confirmación estructural (MSS) en 5M o 1M con displacement fuerte?", active: true, category: "reversal" },
+    { id: `${phase}-6`, text: "¿RR mínimo obligatorio de 1:2?", active: true, category: "reversal" },
+    { id: `${phase}-7`, text: "¿Evitaste entrar porque el mercado estaba en rango?", active: true, category: "continuation" },
+    { id: `${phase}-8`, text: "¿Retroceso profundo del impulso (mínimo 50%, ideal 62%-79%)?", active: true, category: "continuation" },
+    { id: `${phase}-12`, text: "¿Gestión de Riesgo: aplicaste Ciclo de Aceleración (% sobre balance) o de Protección (escalón anterior)?", active: true, category: "post" },
+    { id: `${phase}-13`, text: "¿Límite de Pérdida Diaria: máximo 1 trade con apagado obligatorio de la plataforma?", active: true, category: "post" },
+    { id: `${phase}-14`, text: "¿Regla Maestra: no hay trade si falta una sola pieza del sistema?", active: true, category: "post" },
   ];
 }
 
@@ -72,7 +87,20 @@ function useAppState() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      setState(raw ? JSON.parse(raw) : defaultState());
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.rules) {
+          if (parsed.rules.evaluacion) {
+            parsed.rules.evaluacion = ensureCategories(parsed.rules.evaluacion, "ev");
+          }
+          if (parsed.rules.fondeada) {
+            parsed.rules.fondeada = ensureCategories(parsed.rules.fondeada, "fd");
+          }
+        }
+        setState(parsed);
+      } else {
+        setState(defaultState());
+      }
     } catch {
       setState(defaultState());
     }
@@ -351,38 +379,32 @@ function Onboarding({ onFinish, initial }) {
 }
 
 /* ================= DAILY REGISTER WIZARD ================= */
-function getRulesForModel(model) {
-  const commonPre = [
-    "¿Sesgo HTF claro? (si no es claro, no se opera)",
-    "¿Definiste el Draw on Liquidity (DOL)? (saber hacia dónde es atraído el precio)",
-  ];
-  const commonPost = [
-    "¿Gestión de Riesgo: aplicaste Ciclo de Aceleración (% sobre balance) o de Protección (escalón anterior)?",
-    "¿Límite de Pérdida Diaria: máximo 1 trade con apagado obligatorio de la plataforma?",
-    "¿Regla Maestra: no hay trade si falta una sola pieza del sistema?",
-  ];
+function getRulesForModel(model, activeRules) {
+  const rulesList = activeRules || [];
+  
+  const preRules = rulesList.filter(r => r.category === "pre" || (!r.category && r.active));
+  const reversalRules = rulesList.filter(r => r.category === "reversal");
+  const continuationRules = rulesList.filter(r => r.category === "continuation");
+  const postRules = rulesList.filter(r => r.category === "post");
 
   if (model === "Modelo 1: Reversal") {
     return [
-      ...commonPre,
-      "¿Sweep de liquidez limpio en 15M?",
-      "¿Confirmación estructural (MSS) en 5M o 1M con displacement fuerte?",
-      "¿RR mínimo obligatorio de 1:2?",
-      ...commonPost,
+      ...preRules,
+      ...reversalRules,
+      ...postRules,
     ];
   } else if (model === "Modelo 2: Continuación") {
     return [
-      ...commonPre,
-      "¿Evitaste entrar porque el mercado estaba en rango?",
-      "¿Retroceso profundo del impulso (mínimo 50%, ideal 62%-79%)?",
-      ...commonPost,
+      ...preRules,
+      ...continuationRules,
+      ...postRules,
     ];
   }
 
   // "Otro / Solo Reglas"
   return [
-    ...commonPre,
-    ...commonPost,
+    ...preRules,
+    ...postRules,
   ];
 }
 
@@ -401,7 +423,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
       return existing.answers;
     }
     const initialModel = existing?.model || "Modelo 1: Reversal";
-    return getRulesForModel(initialModel).map(rText => ({ text: rText, ok: true }));
+    return getRulesForModel(initialModel, activeRules).map(r => ({ text: r.text, ok: true }));
   });
 
   // Standard Wizard state
@@ -410,7 +432,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   const [qIndex, setQIndex] = useState(0);
   const [selectedModel, setSelectedModel] = useState(existing?.model || "Modelo 1: Reversal");
   
-  const currentRules = getRulesForModel(selectedModel);
+  const currentRules = getRulesForModel(selectedModel, activeRules);
   const totalQ = currentRules.length;
   const [answers, setAnswers] = useState(() => {
     if (existing && existing.answers) {
@@ -473,7 +495,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
       phase,
       traded: true,
       motive: null,
-      answers: currentRules.map((rText, i) => ({ text: rText, ok: !!answers[i] })),
+      answers: currentRules.map((r, i) => ({ text: r.text, ok: !!answers[i] })),
       rulesTotal: totalQ,
       rulesOk,
       status,
@@ -490,10 +512,10 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
     function changeEditModel(mName) {
       setEditModel(mName);
-      const newRules = getRulesForModel(mName);
-      const nextAnswers = newRules.map(rText => {
-        const match = editAnswers.find(a => a.text === rText);
-        return { text: rText, ok: match ? match.ok : true };
+      const newRules = getRulesForModel(mName, activeRules);
+      const nextAnswers = newRules.map(r => {
+        const match = editAnswers.find(a => a.text === r.text);
+        return { text: r.text, ok: match ? match.ok : true };
       });
       setEditAnswers(nextAnswers);
     }
@@ -501,8 +523,8 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
     function handleToggleTraded(isTraded) {
       setEditTraded(isTraded);
       if (isTraded && editAnswers.length === 0) {
-        const newRules = getRulesForModel(editModel);
-        setEditAnswers(newRules.map(rText => ({ text: rText, ok: true })));
+        const newRules = getRulesForModel(editModel, activeRules);
+        setEditAnswers(newRules.map(r => ({ text: r.text, ok: true })));
       }
     }
 
@@ -927,7 +949,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
         {step === "q" && (
           <div className="w-full max-w-sm text-center">
-            <h2 className="text-xl font-bold mb-10 leading-snug">{currentRules[qIndex]}</h2>
+            <h2 className="text-xl font-bold mb-10 leading-snug">{currentRules[qIndex]?.text}</h2>
             <div className="grid grid-cols-2 gap-3">
               <button
                 onClick={() => answerCurrent(true)}
@@ -1030,7 +1052,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                     <div className="text-xs font-semibold mb-1" style={{ color: T.mid }}>
                       Regla incumplida
                     </div>
-                    <div className="text-sm">{currentRules[firstFailIdx]}</div>
+                    <div className="text-sm">{currentRules[firstFailIdx]?.text}</div>
                     <div className="text-xs mt-1" style={{ color: T.red }}>
                       ✗ No
                     </div>
@@ -1421,17 +1443,24 @@ function DayDetailModal({ rec, onClose, onEdit }) {
 function RulesScreen({ state, setState, onGoFunded, onResetChallenge }) {
   const [tab, setTab] = useState(state.config.phase === "fondeada" ? "fondeada" : "evaluacion");
 
+  const CATEGORIES = [
+    { id: "pre", label: "Comunes (Antes del trade)", desc: "Se validan siempre, antes de entrar al mercado." },
+    { id: "reversal", label: "Modelo 1: Reversal", desc: "Reglas específicas aplicadas solo en operaciones de Reversal." },
+    { id: "continuation", label: "Modelo 2: Continuación", desc: "Reglas específicas aplicadas solo en operaciones de Continuación." },
+    { id: "post", label: "Comunes (Gestión y Cierre)", desc: "Reglas de control de riesgo y salida obligatoria." },
+  ];
+
   function updateRule(phase, id, patch) {
     setState(s => ({
       ...s,
       rules: { ...s.rules, [phase]: s.rules[phase].map(r => (r.id === id ? { ...r, ...patch } : r)) },
     }));
   }
-  function addRule(phase) {
+  function addRule(phase, category) {
     const id = `${phase}-${Date.now()}`;
     setState(s => ({
       ...s,
-      rules: { ...s.rules, [phase]: [...s.rules[phase], { id, text: "Nueva regla", active: true }] },
+      rules: { ...s.rules, [phase]: [...s.rules[phase], { id, text: "Nueva regla personalizada...", active: true, category }] },
     }));
   }
   function removeRule(phase, id) {
@@ -1441,72 +1470,109 @@ function RulesScreen({ state, setState, onGoFunded, onResetChallenge }) {
     }));
   }
 
-  const list = state.rules[tab];
+  const list = state.rules[tab] || [];
 
   return (
-    <div className="px-5 pt-6 pb-4">
-      <h1 className="text-lg font-bold mb-4">Reglas</h1>
-      <div className="flex rounded-xl overflow-hidden mb-4" style={{ border: `1px solid ${T.border}` }}>
+    <div className="px-5 pt-6 pb-20">
+      <h1 className="text-xl font-bold mb-1">Reglas del Sistema</h1>
+      <p className="text-xs mb-4" style={{ color: T.mid }}>
+        Personaliza las reglas por modelo. Se filtrarán automáticamente en tu registro diario.
+      </p>
+
+      <div className="flex rounded-xl overflow-hidden mb-5" style={{ border: `1px solid ${T.border}` }}>
         {["evaluacion", "fondeada"].map(p => (
           <button
             key={p}
             onClick={() => setTab(p)}
-            className="flex-1 py-2.5 text-sm font-semibold cursor-pointer"
+            className="flex-1 py-2.5 text-sm font-semibold cursor-pointer transition-colors"
             style={{
               background: tab === p ? T.surface2 : "transparent",
               color: tab === p ? T.hi : T.low,
             }}
           >
-            {p === "evaluacion" ? "Evaluación" : "Fondeada"}
+            {p === "evaluacion" ? "Fase: Evaluación" : "Fase: Fondeada"}
           </button>
         ))}
       </div>
 
       {tab === "evaluacion" && state.config.phase === "evaluacion" && (
-        <Card className="mb-4">
-          <p className="text-sm mb-3" style={{ color: T.mid }}>
-            Cuando superes la evaluación, cambia de fase sin reiniciar tu progreso.
+        <Card className="mb-6">
+          <p className="text-xs mb-3" style={{ color: T.mid }}>
+            ¿Superaste las metas de evaluación? Pasa a la fase de fondeada para seguir tu reto.
           </p>
           <BigButton onClick={onGoFunded}>Pasé a fondeada</BigButton>
         </Card>
       )}
 
-      <div className="space-y-2 mb-4">
-        {list.map(r => (
-          <Card key={r.id} className="!py-3">
-            <div className="flex items-start justify-between gap-2">
-              <textarea
-                value={r.text}
-                onChange={e => updateRule(tab, r.id, { text: e.target.value })}
-                className="flex-1 bg-transparent text-sm outline-none resize-none"
-                style={{ color: T.hi }}
-                rows={2}
-              />
+      <div className="space-y-6 mb-8">
+        {CATEGORIES.map(cat => {
+          const rulesInCat = list.filter(r => r.category === cat.id || (!r.category && cat.id === "pre"));
+          return (
+            <div key={cat.id} className="space-y-2">
+              <div className="pt-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider" style={{ color: T.accent }}>
+                  {cat.label}
+                </h3>
+                <p className="text-[11px] mb-2" style={{ color: T.low }}>
+                  {cat.desc}
+                </p>
+              </div>
+
+              {rulesInCat.length === 0 ? (
+                <div className="py-3 px-4 rounded-xl text-center text-xs border border-dashed" style={{ borderColor: T.border, color: T.low }}>
+                  No hay reglas en esta categoría.
+                </div>
+              ) : (
+                rulesInCat.map(r => (
+                  <Card key={r.id} className="!py-3 !px-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <textarea
+                        value={r.text}
+                        onChange={e => updateRule(tab, r.id, { text: e.target.value })}
+                        className="flex-1 bg-transparent text-sm outline-none resize-none"
+                        style={{ color: T.hi }}
+                        rows={2}
+                      />
+                      <div className="flex flex-col items-end gap-2 shrink-0">
+                        <button
+                          onClick={() => updateRule(tab, r.id, { active: !r.active })}
+                          className="w-11 h-6 rounded-full relative transition-colors cursor-pointer"
+                          style={{ background: r.active ? T.green : T.surface2 }}
+                        >
+                          <span
+                            className="absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all"
+                            style={{ left: r.active ? 22 : 2 }}
+                          />
+                        </button>
+                        <button
+                          onClick={() => removeRule(tab, r.id)}
+                          className="text-[10px] cursor-pointer hover:underline"
+                          style={{ color: T.red }}
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </div>
+                  </Card>
+                ))
+              )}
+
               <button
-                onClick={() => updateRule(tab, r.id, { active: !r.active })}
-                className="shrink-0 w-11 h-6 rounded-full relative transition-colors cursor-pointer"
-                style={{ background: r.active ? T.green : T.surface2 }}
+                type="button"
+                onClick={() => addRule(tab, cat.id)}
+                className="w-full py-2.5 rounded-xl text-xs font-semibold border border-dashed transition-colors hover:bg-opacity-10 cursor-pointer"
+                style={{
+                  color: T.mid,
+                  borderColor: T.border,
+                  background: `${T.surface2}40`
+                }}
               >
-                <span
-                  className="absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all"
-                  style={{ left: r.active ? 22 : 2 }}
-                />
+                + Añadir regla a este grupo
               </button>
             </div>
-            <button
-              onClick={() => removeRule(tab, r.id)}
-              className="text-xs mt-2 cursor-pointer"
-              style={{ color: T.red }}
-            >
-              Eliminar
-            </button>
-          </Card>
-        ))}
+          );
+        })}
       </div>
-
-      <BigButton tone="ghost" onClick={() => addRule(tab)}>
-        + Añadir regla
-      </BigButton>
 
       <div className="mt-8 pt-6" style={{ borderTop: `1px solid ${T.border}` }}>
         <div className="text-xs font-semibold mb-2" style={{ color: T.low }}>
