@@ -1,0 +1,8 @@
+{
+  "name": "30 Days of Discipline",
+  "description": "30 días. Una estrategia. Cero excusas. Gestor de disciplina y reglas de trading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
