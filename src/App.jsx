@@ -342,13 +342,29 @@ function Onboarding({ onFinish, initial }) {
 
 /* ================= DAILY REGISTER WIZARD ================= */
 function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, onCancel, onSave }) {
+  const isEditing = !!existing;
+
+  // Edit Mode state
+  const [editTraded, setEditTraded] = useState(existing ? existing.traded : true);
+  const [editMotive, setEditMotive] = useState(existing?.motive || "No hubo setup");
+  const [editResultType, setEditResultType] = useState(existing?.result?.type || "gain");
+  const [editUsd, setEditUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
+  const [editPct, setEditPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
+  const [editAnswers, setEditAnswers] = useState(() => {
+    if (existing && existing.answers && existing.answers.length > 0) {
+      return existing.answers;
+    }
+    return activeRules.map(r => ({ text: r.text, ok: true }));
+  });
+
+  // Standard Wizard state
   const [step, setStep] = useState("ask");
   const [motive, setMotive] = useState(existing?.motive || "");
   const [qIndex, setQIndex] = useState(0);
   const [answers, setAnswers] = useState(existing?.answers?.map(a => a.ok) || []);
   const [resultType, setResultType] = useState(existing?.result?.type || null);
-  const [usd, setUsd] = useState(existing?.result?.usd != null ? String(existing.result.usd) : "");
-  const [pct, setPct] = useState(existing?.result?.pct != null ? String(existing.result.pct) : "");
+  const [usd, setUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
+  const [pct, setPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
 
   const totalQ = activeRules.length;
 
@@ -409,6 +425,272 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
       status,
       result,
     });
+  }
+
+  // If in Edit Mode, render single-screen editor instead of step-by-step wizard
+  if (isEditing) {
+    const editRulesOk = editAnswers.filter(a => a.ok).length;
+    const editTotalQ = editAnswers.length;
+    const editDisciplined = editTotalQ === 0 || editRulesOk === editTotalQ;
+
+    function handleSaveEdit() {
+      if (editTraded) {
+        const rulesOk = editAnswers.filter(a => a.ok).length;
+        const status = editTotalQ === 0 || rulesOk === editTotalQ ? "disciplined" : "failed";
+        const sign = editResultType === "loss" ? -1 : editResultType === "be" ? 0 : 1;
+        const result = editResultType
+          ? {
+              type: editResultType,
+              usd: resultUnit !== "pct" && editUsd !== "" ? parseFloat(editUsd) * sign : null,
+              pct: resultUnit !== "usd" && editPct !== "" ? parseFloat(editPct) * sign : null,
+            }
+          : null;
+
+        onSave({
+          day: dayNumber,
+          phase,
+          traded: true,
+          motive: null,
+          answers: editAnswers,
+          rulesTotal: editTotalQ,
+          rulesOk,
+          status,
+          result,
+        });
+      } else {
+        onSave({
+          day: dayNumber,
+          phase,
+          traded: false,
+          motive: editMotive || null,
+          answers: [],
+          rulesTotal: 0,
+          rulesOk: 0,
+          status: "no-trade",
+          result: null,
+        });
+      }
+    }
+
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto pb-8" style={{ background: T.bg, color: T.hi }}>
+        <div className="flex items-center justify-between px-4 pt-5 pb-3 shrink-0">
+          <button
+            onClick={onCancel}
+            className="w-9 h-9 flex items-center justify-center rounded-full text-lg cursor-pointer"
+            style={{ background: T.surface2 }}
+          >
+            ✕
+          </button>
+          <div className="text-sm font-bold">
+            Editar Registro · Día {dayNumber}
+          </div>
+          <button
+            onClick={handleSaveEdit}
+            className="px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+            style={{ background: T.accent, color: "#0A0E13" }}
+          >
+            Guardar
+          </button>
+        </div>
+
+        <div className="flex-1 px-5 space-y-5 max-w-md w-full mx-auto mt-2">
+          {/* Traded Toggle */}
+          <Card>
+            <label className="text-xs font-semibold block mb-2" style={{ color: T.mid }}>
+              ¿OPERASTE ESTE DÍA?
+            </label>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setEditTraded(true)}
+                className="flex-1 rounded-xl py-3 text-sm font-medium cursor-pointer border transition-colors"
+                style={{
+                  background: editTraded ? `${T.accent}15` : T.surface2,
+                  borderColor: editTraded ? T.accent : T.border,
+                  color: editTraded ? T.accent : T.mid,
+                }}
+              >
+                Sí, operé
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditTraded(false)}
+                className="flex-1 rounded-xl py-3 text-sm font-medium cursor-pointer border transition-colors"
+                style={{
+                  background: !editTraded ? `${T.amber}15` : T.surface2,
+                  borderColor: !editTraded ? T.amber : T.border,
+                  color: !editTraded ? T.amber : T.mid,
+                }}
+              >
+                No operé
+              </button>
+            </div>
+          </Card>
+
+          {editTraded ? (
+            <>
+              {/* Rules List */}
+              {editTotalQ > 0 && (
+                <Card>
+                  <div className="flex items-center justify-between mb-3">
+                    <label className="text-xs font-semibold" style={{ color: T.mid }}>
+                      CUMPLIMIENTO DE REGLAS
+                    </label>
+                    <span className="text-xs font-semibold" style={{ color: editDisciplined ? T.green : T.red }}>
+                      {editRulesOk} / {editTotalQ} cumplidas
+                    </span>
+                  </div>
+                  <div className="space-y-3">
+                    {editAnswers.map((ans, idx) => (
+                      <div key={idx} className="flex items-start justify-between gap-3 py-2 border-b border-dashed" style={{ borderColor: T.border }}>
+                        <span className="text-sm flex-1 leading-snug" style={{ color: ans.ok ? T.hi : T.mid }}>
+                          {ans.text}
+                        </span>
+                        <div className="flex rounded-lg overflow-hidden shrink-0" style={{ border: `1px solid ${T.border}` }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = [...editAnswers];
+                              next[idx] = { ...next[idx], ok: true };
+                              setEditAnswers(next);
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                            style={{
+                              background: ans.ok ? T.green : "transparent",
+                              color: ans.ok ? "#0A0E13" : T.mid,
+                            }}
+                          >
+                            Sí
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = [...editAnswers];
+                              next[idx] = { ...next[idx], ok: false };
+                              setEditAnswers(next);
+                            }}
+                            className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                            style={{
+                              background: !ans.ok ? T.red : "transparent",
+                              color: !ans.ok ? "#0A0E13" : T.mid,
+                            }}
+                          >
+                            No
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+
+              {/* Financial Outcome */}
+              <Card>
+                <label className="text-xs font-semibold block mb-3" style={{ color: T.mid }}>
+                  RESULTADO FINANCIERO
+                </label>
+                <div className="grid grid-cols-3 gap-2 mb-4">
+                  {[
+                    { k: "gain", l: "Ganancia", c: T.green },
+                    { k: "be", l: "Break Even", c: T.blue },
+                    { k: "loss", l: "Pérdida", c: T.red },
+                  ].map(o => (
+                    <button
+                      key={o.k}
+                      type="button"
+                      onClick={() => setEditResultType(o.k)}
+                      className="rounded-xl py-3 text-xs font-semibold cursor-pointer transition-colors"
+                      style={{
+                        background: editResultType === o.k ? `${o.c}22` : T.surface2,
+                        border: `1px solid ${editResultType === o.k ? o.c : T.border}`,
+                        color: editResultType === o.k ? o.c : T.mid,
+                      }}
+                    >
+                      {o.l}
+                    </button>
+                  ))}
+                </div>
+
+                {editResultType && editResultType !== "be" && (
+                  <div className="space-y-3 text-left">
+                    {resultUnit !== "pct" && (
+                      <div>
+                        <label className="text-xs" style={{ color: T.mid }}>
+                          Monto (USD)
+                        </label>
+                        <input
+                          value={editUsd}
+                          onChange={e => setEditUsd(e.target.value)}
+                          inputMode="decimal"
+                          placeholder="70"
+                          className="w-full rounded-xl px-3 py-3 text-sm outline-none mt-1"
+                          style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+                        />
+                      </div>
+                    )}
+                    {resultUnit !== "usd" && (
+                      <div>
+                        <label className="text-xs" style={{ color: T.mid }}>
+                          Porcentaje (%)
+                        </label>
+                        <input
+                          value={editPct}
+                          onChange={e => setEditPct(e.target.value)}
+                          inputMode="decimal"
+                          placeholder="1.4"
+                          className="w-full rounded-xl px-3 py-3 text-sm outline-none mt-1"
+                          style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </Card>
+            </>
+          ) : (
+            /* Non-traded Motive */
+            <Card>
+              <label className="text-xs font-semibold block mb-3" style={{ color: T.mid }}>
+                MOTIVO DE DÍA SIN OPERAR
+              </label>
+              <div className="grid grid-cols-1 gap-2 text-left">
+                {["No hubo setup", "No estaba disponible", "Decidí no operar", "Día libre", "Otro"].map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setEditMotive(m)}
+                    className="rounded-xl px-4 py-3 text-sm text-left cursor-pointer transition-all"
+                    style={{
+                      background: editMotive === m ? `${T.amber}22` : T.surface2,
+                      border: `1px solid ${editMotive === m ? T.amber : T.border}`,
+                      color: editMotive === m ? T.amber : T.hi,
+                    }}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {/* Status Message */}
+          <Card className="text-center">
+            <span className="text-sm font-semibold" style={{ color: editTraded ? (editDisciplined ? T.green : T.red) : T.amber }}>
+              {editTraded
+                ? editDisciplined
+                  ? "✓ Guardarás este día como DISCIPLINADO"
+                  : "✗ Guardarás este día como FALLIDO (Tienes reglas incumplidas)"
+                : "⚪ Guardarás este día como SIN OPERAR"}
+            </span>
+          </Card>
+
+          <BigButton onClick={handleSaveEdit}>
+            Confirmar y Guardar Cambios
+          </BigButton>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -620,7 +902,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 }
 
 /* ================= HOME ================= */
-function HomeScreen({ state, stats, onRegister, onOpenFunded }) {
+function HomeScreen({ state, stats, onRegister, onOpenFunded, onSelectDay }) {
   const { config } = state;
   const day = Math.min(config.currentDay, config.duration);
   const pct = Math.round(((day - 1) / config.duration) * 100);
@@ -745,7 +1027,7 @@ function HomeScreen({ state, stats, onRegister, onOpenFunded }) {
       )}
 
       <div className="text-xs font-semibold mb-2 mt-2" style={{ color: T.mid }}>
-        ÚLTIMOS DÍAS
+        ÚLTIMOS DÍAS (Pulsa para ver o editar)
       </div>
       <div className="space-y-2">
         {Object.values(state.days)
@@ -755,39 +1037,45 @@ function HomeScreen({ state, stats, onRegister, onOpenFunded }) {
             const m = statusMeta(rec.status);
             const v = rec.result ? (rec.result.usd ?? rec.result.pct ?? 0) : 0;
             return (
-              <Card key={rec.day} className="flex items-center justify-between !py-3">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-lg">{m.emoji}</span>
-                  <div>
-                    <div className="text-sm font-semibold">Día {rec.day}</div>
-                    <div className="text-xs" style={{ color: T.low }}>
-                      {rec.phase === "fondeada" ? "Fondeada" : "Evaluación"}
+              <Card key={rec.day} className="!py-3">
+                <button
+                  type="button"
+                  onClick={() => onSelectDay && onSelectDay(rec.day)}
+                  className="w-full flex items-center justify-between text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-lg">{m.emoji}</span>
+                    <div>
+                      <div className="text-sm font-semibold">Día {rec.day} · {m.label}</div>
+                      <div className="text-xs" style={{ color: T.low }}>
+                        {rec.phase === "fondeada" ? "Fondeada" : "Evaluación"}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="text-right">
-                  {rec.result ? (
-                    <div
-                      className="text-sm font-semibold tabular-nums"
-                      style={{ color: v > 0 ? T.green : v < 0 ? T.red : T.mid }}
-                    >
-                      {rec.result.usd != null
-                        ? `${rec.result.usd >= 0 ? "+" : ""}$${rec.result.usd}`
-                        : rec.result.pct != null
-                        ? `${rec.result.pct >= 0 ? "+" : ""}${rec.result.pct}%`
-                        : "—"}
-                    </div>
-                  ) : (
-                    <div className="text-xs" style={{ color: T.low }}>
-                      —
-                    </div>
-                  )}
-                  {rec.rulesTotal > 0 && (
-                    <div className="text-xs" style={{ color: T.low }}>
-                      {rec.rulesOk}/{rec.rulesTotal} reglas
-                    </div>
-                  )}
-                </div>
+                  <div className="text-right">
+                    {rec.result ? (
+                      <div
+                        className="text-sm font-semibold tabular-nums"
+                        style={{ color: v >= 0 ? T.green : T.red }}
+                      >
+                        {rec.result.usd != null
+                          ? `${rec.result.usd >= 0 ? "+" : ""}$${rec.result.usd}`
+                          : rec.result.pct != null
+                          ? `${rec.result.pct >= 0 ? "+" : ""}${rec.result.pct}%`
+                          : "—"}
+                      </div>
+                    ) : (
+                      <div className="text-xs" style={{ color: T.low }}>
+                        —
+                      </div>
+                    )}
+                    {rec.rulesTotal > 0 && (
+                      <div className="text-xs" style={{ color: T.low }}>
+                        {rec.rulesOk}/{rec.rulesTotal} reglas
+                      </div>
+                    )}
+                  </div>
+                </button>
               </Card>
             );
           })}
@@ -1399,6 +1687,7 @@ export default function App() {
               setShowRegister(true);
             }}
             onOpenFunded={() => setShowFundedConfirm(true)}
+            onSelectDay={d => setSelectedDay(d)}
           />
         ) : tab === "calendar" ? (
           <CalendarScreen state={state} onSelectDay={d => setSelectedDay(d)} />
