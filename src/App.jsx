@@ -21,11 +21,21 @@ const STORAGE_KEY = "discipline-state-v1"; // storage version 1
 
 function defaultRules(phase) {
   return [
-    { id: `${phase}-1`, text: "¿Operaste únicamente en la sesión de NY (después de las 9:30 AM ET)?", active: true },
-    { id: `${phase}-2`, text: "¿Identifiqué un sesgo claro (4H) y un Draw on Liquidity definido antes de entrar?", active: true },
-    { id: `${phase}-3`, text: "¿Evité operar con noticias de alto impacto inminentes?", active: true },
-    { id: `${phase}-4`, text: "¿Respeté mi riesgo máximo por operación?", active: true },
-    { id: `${phase}-5`, text: "¿Respeté el límite estricto de máximo 1 operación perdedora hoy (freno psicológico)?", active: true },
+    { id: `${phase}-1`, text: "Sesgo HTF claro (si no es claro, no se opera)", active: true },
+    { id: `${phase}-2`, text: "Definir draw on liquidity (si no se sabe hacia dónde es atraído el precio, no se opera)", active: true },
+    { id: `${phase}-3`, text: "Elegir un solo escenario principal del día (Continuación o Reversal)", active: true },
+    { id: `${phase}-4`, text: "Reversal: Sweep de liquidez limpio en 15M", active: true },
+    { id: `${phase}-5`, text: "Reversal: Confirmación estructural (MSS) en 5M o 1M con displacement fuerte", active: true },
+    { id: `${phase}-6`, text: "Reversal: RR mínimo obligatorio de 1:2", active: true },
+    { id: `${phase}-7`, text: "Continuación: Evitar el modelo si el mercado está en rango", active: true },
+    { id: `${phase}-8`, text: "Continuación: Retroceso profundo del impulso (mínimo 50%, ideal 62%-79%)", active: true },
+    { id: `${phase}-9`, text: "Protocolo NY: No operar si abre sin expansión en 15-30 minutos", active: true },
+    { id: `${phase}-10`, text: "Protocolo SMT: No operar si el S&P contradice al NASDAQ", active: true },
+    { id: `${phase}-11`, text: "Protocolo Noticias: No operar ante fatiga, emoción o noticias de alto impacto", active: true },
+    { id: `${phase}-12`, text: "Riesgo Aceleración: recalcular lotaje sobre Balance Total Actual", active: true },
+    { id: `${phase}-13`, text: "Riesgo Protección: mantener riesgo en $ tras pérdida (escalón anterior)", active: true },
+    { id: `${phase}-14`, text: "Límite Diario: Máximo 1 trade perdido al día con apagado obligatorio", active: true },
+    { id: `${phase}-15`, text: "Regla Maestra: No hay trade si falta una sola pieza del sistema", active: true },
   ];
 }
 
@@ -341,34 +351,77 @@ function Onboarding({ onFinish, initial }) {
 }
 
 /* ================= DAILY REGISTER WIZARD ================= */
+function getRulesForModel(model) {
+  const commonPre = [
+    "¿Sesgo HTF claro? (si no es claro, no se opera)",
+    "¿Definiste el Draw on Liquidity (DOL)? (saber hacia dónde es atraído el precio)",
+  ];
+  const commonPost = [
+    "¿Gestión de Riesgo: aplicaste Ciclo de Aceleración (% sobre balance) o de Protección (escalón anterior)?",
+    "¿Límite de Pérdida Diaria: máximo 1 trade con apagado obligatorio de la plataforma?",
+    "¿Regla Maestra: no hay trade si falta una sola pieza del sistema?",
+  ];
+
+  if (model === "Modelo 1: Reversal") {
+    return [
+      ...commonPre,
+      "¿Sweep de liquidez limpio en 15M?",
+      "¿Confirmación estructural (MSS) en 5M o 1M con displacement fuerte?",
+      "¿RR mínimo obligatorio de 1:2?",
+      ...commonPost,
+    ];
+  } else if (model === "Modelo 2: Continuación") {
+    return [
+      ...commonPre,
+      "¿Evitaste entrar porque el mercado estaba en rango?",
+      "¿Retroceso profundo del impulso (mínimo 50%, ideal 62%-79%)?",
+      ...commonPost,
+    ];
+  }
+
+  // "Otro / Solo Reglas"
+  return [
+    ...commonPre,
+    ...commonPost,
+  ];
+}
+
 function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, onCancel, onSave }) {
   const isEditing = !!existing;
 
   // Edit Mode state
   const [editTraded, setEditTraded] = useState(existing ? existing.traded : true);
-  const [editMotive, setEditMotive] = useState(existing?.motive || "No hubo setup");
+  const [editMotive, setEditMotive] = useState(existing?.motive || "No hubo escenario o faltaba alguna pieza del sistema");
   const [editResultType, setEditResultType] = useState(existing?.result?.type || "gain");
   const [editUsd, setEditUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
   const [editPct, setEditPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
+  const [editModel, setEditModel] = useState(existing?.model || "Modelo 1: Reversal");
   const [editAnswers, setEditAnswers] = useState(() => {
     if (existing && existing.answers && existing.answers.length > 0) {
       return existing.answers;
     }
-    return activeRules.map(r => ({ text: r.text, ok: true }));
+    const initialModel = existing?.model || "Modelo 1: Reversal";
+    return getRulesForModel(initialModel).map(rText => ({ text: rText, ok: true }));
   });
-  const [editModel, setEditModel] = useState(existing?.model || "Modelo 1: Reversal");
 
   // Standard Wizard state
   const [step, setStep] = useState("ask");
   const [motive, setMotive] = useState(existing?.motive || "");
   const [qIndex, setQIndex] = useState(0);
-  const [answers, setAnswers] = useState(existing?.answers?.map(a => a.ok) || []);
+  const [selectedModel, setSelectedModel] = useState(existing?.model || "Modelo 1: Reversal");
+  
+  const currentRules = getRulesForModel(selectedModel);
+  const totalQ = currentRules.length;
+  const [answers, setAnswers] = useState(() => {
+    if (existing && existing.answers) {
+      return existing.answers.map(a => a.ok);
+    }
+    return [];
+  });
+
   const [resultType, setResultType] = useState(existing?.result?.type || null);
   const [usd, setUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
   const [pct, setPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
-  const [selectedModel, setSelectedModel] = useState(existing?.model || "Modelo 1: Reversal");
-
-  const totalQ = activeRules.length;
 
   function answerCurrent(ok) {
     const next = [...answers];
@@ -380,14 +433,13 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
   function back() {
     if (step === "motive") setStep("ask");
+    else if (step === "model-select") setStep("ask");
     else if (step === "q") {
-      if (qIndex === 0) setStep("ask");
+      if (qIndex === 0) setStep("model-select");
       else setQIndex(qIndex - 1);
     } else if (step === "result") {
-      if (totalQ > 0) {
-        setStep("q");
-        setQIndex(totalQ - 1);
-      } else setStep("ask");
+      setStep("q");
+      setQIndex(totalQ - 1);
     } else if (step === "summary") setStep("result");
   }
 
@@ -421,7 +473,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
       phase,
       traded: true,
       motive: null,
-      answers: activeRules.map((r, i) => ({ text: r.text, ok: !!answers[i] })),
+      answers: currentRules.map((rText, i) => ({ text: rText, ok: !!answers[i] })),
       rulesTotal: totalQ,
       rulesOk,
       status,
@@ -435,6 +487,24 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
     const editRulesOk = editAnswers.filter(a => a.ok).length;
     const editTotalQ = editAnswers.length;
     const editDisciplined = editTotalQ === 0 || editRulesOk === editTotalQ;
+
+    function changeEditModel(mName) {
+      setEditModel(mName);
+      const newRules = getRulesForModel(mName);
+      const nextAnswers = newRules.map(rText => {
+        const match = editAnswers.find(a => a.text === rText);
+        return { text: rText, ok: match ? match.ok : true };
+      });
+      setEditAnswers(nextAnswers);
+    }
+
+    function handleToggleTraded(isTraded) {
+      setEditTraded(isTraded);
+      if (isTraded && editAnswers.length === 0) {
+        const newRules = getRulesForModel(editModel);
+        setEditAnswers(newRules.map(rText => ({ text: rText, ok: true })));
+      }
+    }
 
     function handleSaveEdit() {
       if (editTraded) {
@@ -507,7 +577,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setEditTraded(true)}
+                onClick={() => handleToggleTraded(true)}
                 className="flex-1 rounded-xl py-3 text-sm font-medium cursor-pointer border transition-colors"
                 style={{
                   background: editTraded ? `${T.accent}15` : T.surface2,
@@ -519,7 +589,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
               </button>
               <button
                 type="button"
-                onClick={() => setEditTraded(false)}
+                onClick={() => handleToggleTraded(false)}
                 className="flex-1 rounded-xl py-3 text-sm font-medium cursor-pointer border transition-colors"
                 style={{
                   background: !editTraded ? `${T.amber}15` : T.surface2,
@@ -666,7 +736,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                     <button
                       key={mName}
                       type="button"
-                      onClick={() => setEditModel(mName)}
+                      onClick={() => changeEditModel(mName)}
                       className="rounded-xl py-3 text-[10px] font-bold cursor-pointer transition-colors"
                       style={{
                         background: editModel === mName ? `${T.accent}22` : T.surface2,
@@ -684,10 +754,16 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
             /* Non-traded Motive */
             <Card>
               <label className="text-xs font-semibold block mb-3" style={{ color: T.mid }}>
-                MOTIVO DE DÍA SIN OPERAR
+                PROTOCOLO DE CANCELACIÓN COMPLETADO
               </label>
               <div className="grid grid-cols-1 gap-2 text-left">
-                {["No hubo setup", "No estaba disponible", "Decidí no operar", "Día libre", "Otro"].map(m => (
+                {[
+                  "NY abrió sin expansión en 15-30 minutos",
+                  "El S&P contradice al NASDAQ (SMT Divergence)",
+                  "Fatiga, emoción elevada o noticias de alto impacto",
+                  "No hubo escenario o faltaba alguna pieza del sistema",
+                  "Otro motivo / Día libre"
+                ].map(m => (
                   <button
                     key={m}
                     type="button"
@@ -768,27 +844,69 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
             <div className="space-y-3">
               <BigButton
                 onClick={() => {
-                  setStep(totalQ > 0 ? "q" : "result");
-                  setQIndex(0);
+                  setStep("model-select");
                 }}
               >
                 Sí, operé
               </BigButton>
-              <BigButton tone="ghost" onClick={() => setStep("motive")}>
+              <BigButton tone="ghost" onClick={() => {
+                setStep("motive");
+                setMotive("No hubo escenario o faltaba alguna pieza del sistema");
+              }}>
                 No operé
               </BigButton>
             </div>
           </div>
         )}
 
+        {step === "model-select" && (
+          <div className="w-full max-w-sm text-center">
+            <h2 className="text-xl font-bold mb-2">Selecciona tu modelo</h2>
+            <p className="text-sm mb-6" style={{ color: T.mid }}>
+              Se filtrarán las reglas correspondientes a este escenario.
+            </p>
+            <div className="grid grid-cols-1 gap-3 mb-8 text-left">
+              {[
+                { id: "Modelo 1: Reversal", name: "Modelo 1: Reversal", desc: "Sweep limpio 15M + MSS en 5M/1M + displacement" },
+                { id: "Modelo 2: Continuación", name: "Modelo 2: Continuación", desc: "No rango + retroceso profundo 50%-79%" },
+                { id: "Otro / Solo Reglas", name: "Otro / Solo Reglas", desc: "Cumplimiento general de reglas maestras y gestión" },
+              ].map(m => (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    setSelectedModel(m.id);
+                    setAnswers([]);
+                    setQIndex(0);
+                    setStep("q");
+                  }}
+                  className="rounded-xl px-4 py-3.5 text-left cursor-pointer border transition-all"
+                  style={{
+                    background: selectedModel === m.id ? `${T.accent}15` : T.surface2,
+                    borderColor: selectedModel === m.id ? T.accent : T.border,
+                  }}
+                >
+                  <div className="font-bold text-sm" style={{ color: selectedModel === m.id ? T.accent : T.hi }}>{m.name}</div>
+                  <div className="text-xs mt-0.5" style={{ color: T.mid }}>{m.desc}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {step === "motive" && (
           <div className="w-full max-w-sm text-center">
-            <h2 className="text-xl font-bold mb-2">Día sin operar</h2>
+            <h2 className="text-xl font-bold mb-2">Protocolo de Cancelación</h2>
             <p className="text-sm mb-6" style={{ color: T.mid }}>
-              No cuenta como incumplimiento.
+              Selecciona cuál protocolo de cancelación completaste.
             </p>
             <div className="grid grid-cols-1 gap-2 mb-8 text-left">
-              {["No hubo setup", "No estaba disponible", "Decidí no operar", "Día libre", "Otro"].map(m => (
+              {[
+                "NY abrió sin expansión en 15-30 minutos",
+                "El S&P contradice al NASDAQ (SMT Divergence)",
+                "Fatiga, emoción elevada o noticias de alto impacto",
+                "No hubo escenario o faltaba alguna pieza del sistema",
+                "Otro motivo / Día libre"
+              ].map(m => (
                 <button
                   key={m}
                   onClick={() => setMotive(m)}
@@ -803,13 +921,13 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                 </button>
               ))}
             </div>
-            <BigButton onClick={finalizeNoTrade}>Guardar</BigButton>
+            <BigButton onClick={finalizeNoTrade}>Guardar día</BigButton>
           </div>
         )}
 
         {step === "q" && (
           <div className="w-full max-w-sm text-center">
-            <h2 className="text-xl font-bold mb-10 leading-snug">{activeRules[qIndex]?.text}</h2>
+            <h2 className="text-xl font-bold mb-10 leading-snug">{currentRules[qIndex]}</h2>
             <div className="grid grid-cols-2 gap-3">
               <button
                 onClick={() => answerCurrent(true)}
@@ -887,33 +1005,6 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
               </div>
             )}
 
-            <div className="text-left mb-6">
-              <label className="text-xs font-semibold block mb-2" style={{ color: T.mid }}>
-                MODELO OPERADO
-              </label>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  "Modelo 1: Reversal",
-                  "Modelo 2: Continuación",
-                  "Otro / Solo Reglas",
-                ].map(mName => (
-                  <button
-                    key={mName}
-                    type="button"
-                    onClick={() => setSelectedModel(mName)}
-                    className="rounded-xl py-2.5 text-[10px] font-bold cursor-pointer transition-colors"
-                    style={{
-                      background: selectedModel === mName ? `${T.accent}22` : T.surface2,
-                      border: `1px solid ${selectedModel === mName ? T.accent : T.border}`,
-                      color: selectedModel === mName ? T.accent : T.mid,
-                    }}
-                  >
-                    {mName.split(":")[1]?.trim() || mName}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <BigButton disabled={!resultType} onClick={() => setStep("summary")}>
               Continuar
             </BigButton>
@@ -939,7 +1030,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                     <div className="text-xs font-semibold mb-1" style={{ color: T.mid }}>
                       Regla incumplida
                     </div>
-                    <div className="text-sm">{activeRules[firstFailIdx]?.text}</div>
+                    <div className="text-sm">{currentRules[firstFailIdx]}</div>
                     <div className="text-xs mt-1" style={{ color: T.red }}>
                       ✗ No
                     </div>
