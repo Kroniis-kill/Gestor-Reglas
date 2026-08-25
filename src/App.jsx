@@ -17,20 +17,15 @@ const T = {
   gray: "#4A5563",
 };
 
-const STORAGE_KEY = "discipline-state-v1";
+const STORAGE_KEY = "discipline-state-v1"; // storage version 1
 
 function defaultRules(phase) {
   return [
-    { id: `${phase}-1`, text: "¿Operaste únicamente en la sesión de Nueva York?", active: true },
-    { id: `${phase}-2`, text: "¿Respetaste el riesgo máximo de 0.7% por operación?", active: true },
-    { id: `${phase}-3`, text: "¿Respetaste tu RR objetivo de 1:2?", active: true },
-    { id: `${phase}-4`, text: "¿Respetaste el máximo de 2 operaciones en la sesión?", active: true },
-    { id: `${phase}-5`, text: "¿Operaste únicamente setups válidos de tu estrategia?", active: true },
-    { id: `${phase}-6`, text: "¿Evitaste el FOMO?", active: true },
-    { id: `${phase}-7`, text: "¿Evitaste el revenge trading?", active: true },
-    { id: `${phase}-8`, text: "¿Evitaste sobreoperar?", active: true },
-    { id: `${phase}-9`, text: "¿Respetaste tu Stop Loss?", active: true },
-    { id: `${phase}-10`, text: "¿Evitaste modificar la operación por emociones?", active: true },
+    { id: `${phase}-1`, text: "¿Operaste únicamente en la sesión de NY (después de las 9:30 AM ET)?", active: true },
+    { id: `${phase}-2`, text: "¿Identifiqué un sesgo claro (4H) y un Draw on Liquidity definido antes de entrar?", active: true },
+    { id: `${phase}-3`, text: "¿Evité operar con noticias de alto impacto inminentes?", active: true },
+    { id: `${phase}-4`, text: "¿Respeté mi riesgo máximo por operación?", active: true },
+    { id: `${phase}-5`, text: "¿Respeté el límite estricto de máximo 1 operación perdedora hoy (freno psicológico)?", active: true },
   ];
 }
 
@@ -91,6 +86,7 @@ function computeStats(state) {
   let pnlUsd = 0, pnlPct = 0;
   let curStreak = 0, bestStreak = 0;
   const ruleFailCount = {};
+  const models = { "Modelo 1: Reversal": 0, "Modelo 2: Continuación": 0, "Otro / Solo Reglas": 0 };
 
   for (let d = 1; d <= config.duration; d++) {
     const rec = days[d];
@@ -107,6 +103,9 @@ function computeStats(state) {
       });
     } else if (rec.status === "no-trade") {
       noTrade++;
+    }
+    if (rec.traded && rec.model) {
+      models[rec.model] = (models[rec.model] || 0) + 1;
     }
     if (rec.result) {
       if (typeof rec.result.usd === "number") pnlUsd += rec.result.usd;
@@ -131,6 +130,7 @@ function computeStats(state) {
     disciplinePct,
     topRuleFails,
     registeredDays,
+    models,
   };
 }
 
@@ -356,6 +356,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
     }
     return activeRules.map(r => ({ text: r.text, ok: true }));
   });
+  const [editModel, setEditModel] = useState(existing?.model || "Modelo 1: Reversal");
 
   // Standard Wizard state
   const [step, setStep] = useState("ask");
@@ -365,6 +366,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   const [resultType, setResultType] = useState(existing?.result?.type || null);
   const [usd, setUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
   const [pct, setPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
+  const [selectedModel, setSelectedModel] = useState(existing?.model || "Modelo 1: Reversal");
 
   const totalQ = activeRules.length;
 
@@ -424,6 +426,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
       rulesOk,
       status,
       result,
+      model: selectedModel,
     });
   }
 
@@ -456,6 +459,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
           rulesOk,
           status,
           result,
+          model: editModel,
         });
       } else {
         onSave({
@@ -646,6 +650,34 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                     )}
                   </div>
                 )}
+              </Card>
+
+              {/* Model Selector in Edit Mode */}
+              <Card>
+                <label className="text-xs font-semibold block mb-2.5" style={{ color: T.mid }}>
+                  MODELO OPERADO
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    "Modelo 1: Reversal",
+                    "Modelo 2: Continuación",
+                    "Otro / Solo Reglas",
+                  ].map(mName => (
+                    <button
+                      key={mName}
+                      type="button"
+                      onClick={() => setEditModel(mName)}
+                      className="rounded-xl py-3 text-[10px] font-bold cursor-pointer transition-colors"
+                      style={{
+                        background: editModel === mName ? `${T.accent}22` : T.surface2,
+                        border: `1px solid ${editModel === mName ? T.accent : T.border}`,
+                        color: editModel === mName ? T.accent : T.mid,
+                      }}
+                    >
+                      {mName.split(":")[1]?.trim() || mName}
+                    </button>
+                  ))}
+                </div>
               </Card>
             </>
           ) : (
@@ -854,6 +886,34 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                 )}
               </div>
             )}
+
+            <div className="text-left mb-6">
+              <label className="text-xs font-semibold block mb-2" style={{ color: T.mid }}>
+                MODELO OPERADO
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  "Modelo 1: Reversal",
+                  "Modelo 2: Continuación",
+                  "Otro / Solo Reglas",
+                ].map(mName => (
+                  <button
+                    key={mName}
+                    type="button"
+                    onClick={() => setSelectedModel(mName)}
+                    className="rounded-xl py-2.5 text-[10px] font-bold cursor-pointer transition-colors"
+                    style={{
+                      background: selectedModel === mName ? `${T.accent}22` : T.surface2,
+                      border: `1px solid ${selectedModel === mName ? T.accent : T.border}`,
+                      color: selectedModel === mName ? T.accent : T.mid,
+                    }}
+                  >
+                    {mName.split(":")[1]?.trim() || mName}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <BigButton disabled={!resultType} onClick={() => setStep("summary")}>
               Continuar
             </BigButton>
@@ -1049,6 +1109,7 @@ function HomeScreen({ state, stats, onRegister, onOpenFunded, onSelectDay }) {
                       <div className="text-sm font-semibold">Día {rec.day} · {m.label}</div>
                       <div className="text-xs" style={{ color: T.low }}>
                         {rec.phase === "fondeada" ? "Fondeada" : "Evaluación"}
+                        {rec.model ? ` · ${rec.model.split(":")[1]?.trim() || rec.model}` : ""}
                       </div>
                     </div>
                   </div>
@@ -1159,6 +1220,7 @@ function CalendarScreen({ state, onSelectDay }) {
                       </div>
                       <div className="text-xs" style={{ color: T.low }}>
                         {rec.phase === "fondeada" ? "Fondeada" : "Evaluación"}
+                        {rec.model ? ` · ${rec.model.split(":")[1]?.trim() || rec.model}` : ""}
                         {rec.rulesTotal > 0 ? ` · ${rec.rulesOk}/${rec.rulesTotal} reglas` : ""}
                       </div>
                     </div>
@@ -1231,6 +1293,11 @@ function DayDetailModal({ rec, onClose, onEdit }) {
               {rec.result.usd != null ? `${rec.result.usd >= 0 ? "+" : ""}$${rec.result.usd}` : ""}
               {rec.result.pct != null ? ` ${rec.result.pct >= 0 ? "+" : ""}${rec.result.pct}%` : ""}
             </span>
+          </p>
+        )}
+        {rec.traded && rec.model && (
+          <p className="text-sm mb-2">
+            Modelo: <span className="font-semibold" style={{ color: T.accent }}>{rec.model}</span>
           </p>
         )}
         {rec.rulesTotal > 0 && (
@@ -1498,6 +1565,23 @@ function CompletionScreen({ state, stats, onNewChallenge }) {
         <p className="text-sm">
           Fondeada: <span className="font-semibold">{config.fundedSinceDay ? "Sí" : "No"}</span>
         </p>
+      </Card>
+
+      <Card className="mb-4 text-left">
+        <div className="text-xs font-semibold mb-2" style={{ color: T.mid }}>
+          MODELOS OPERADOS
+        </div>
+        <p className="text-sm">
+          Modelo 1 (Reversal): <span className="font-semibold">{stats.models?.["Modelo 1: Reversal"] || 0} veces</span>
+        </p>
+        <p className="text-sm">
+          Modelo 2 (Continuación): <span className="font-semibold">{stats.models?.["Modelo 2: Continuación"] || 0} veces</span>
+        </p>
+        {stats.models?.["Otro / Solo Reglas"] > 0 && (
+          <p className="text-sm">
+            Otro / Solo Reglas: <span className="font-semibold">{stats.models["Otro / Solo Reglas"]} veces</span>
+          </p>
+        )}
       </Card>
       {stats.topRuleFails.length > 0 && (
         <Card className="mb-6 text-left">
