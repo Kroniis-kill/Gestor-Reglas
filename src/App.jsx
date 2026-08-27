@@ -19,6 +19,44 @@ const T = {
 
 const STORAGE_KEY = "discipline-state-v1"; // storage version 1
 
+function getAccountSizeNum(sizeStr) {
+  if (!sizeStr) return 0;
+  const clean = String(sizeStr).replace(/[^0-9.]/g, '');
+  const parsed = parseFloat(clean);
+  return isNaN(parsed) ? 0 : parsed;
+}
+
+function migrateState(parsed) {
+  if (!parsed) return defaultState();
+  if (parsed.accounts && parsed.accounts.length > 0) {
+    if (!parsed.currentAccountId) {
+      parsed.currentAccountId = parsed.accounts[0].id;
+    }
+    return parsed;
+  }
+
+  const oldConfig = parsed.config || defaultConfig();
+  const oldRules = parsed.rules || { evaluacion: defaultRules("ev"), fondeada: defaultRules("fd") };
+  const oldDays = parsed.days || {};
+  const oldBestStreak = parsed.bestStreak || 0;
+  const oldOnboarded = parsed.onboarded !== undefined ? parsed.onboarded : false;
+
+  const defaultAcc = {
+    id: "account-1",
+    name: oldConfig.accountName || oldConfig.company || "Cuenta Principal",
+    config: oldConfig,
+    rules: oldRules,
+    days: oldDays,
+    bestStreak: oldBestStreak,
+  };
+
+  return {
+    onboarded: oldOnboarded,
+    currentAccountId: "account-1",
+    accounts: [defaultAcc],
+  };
+}
+
 function ensureCategories(rules, phase) {
   if (!rules) return [];
   return rules.map((r, i) => {
@@ -72,10 +110,8 @@ function defaultConfig() {
 function defaultState() {
   return {
     onboarded: false,
-    config: defaultConfig(),
-    rules: { evaluacion: defaultRules("ev"), fondeada: defaultRules("fd") },
-    days: {},
-    bestStreak: 0,
+    currentAccountId: null,
+    accounts: [],
   };
 }
 
@@ -97,7 +133,7 @@ function useAppState() {
             parsed.rules.fondeada = ensureCategories(parsed.rules.fondeada, "fd");
           }
         }
-        setState(parsed);
+        setState(migrateState(parsed));
       } else {
         setState(defaultState());
       }
@@ -124,7 +160,7 @@ function computeStats(state) {
   let pnlUsd = 0, pnlPct = 0;
   let curStreak = 0, bestStreak = 0;
   const ruleFailCount = {};
-  const models = { "Modelo 1: Reversal": 0, "Modelo 2: Continuación": 0, "Otro / Solo Reglas": 0 };
+  const models = { "Modelo 1: Reversal": 0, "Modelo 2: Continuación": 0, "Trade Fuera de Sistema / Indisciplina": 0 };
 
   for (let d = 1; d <= config.duration; d++) {
     const rec = days[d];
@@ -380,6 +416,10 @@ function Onboarding({ onFinish, initial }) {
 
 /* ================= DAILY REGISTER WIZARD ================= */
 function getRulesForModel(model, activeRules) {
+  if (model === "Trade Fuera de Sistema / Indisciplina") {
+    return [];
+  }
+
   const rulesList = activeRules || [];
   
   const preRules = rulesList.filter(r => r.category === "pre" || (!r.category && r.active));
@@ -401,15 +441,16 @@ function getRulesForModel(model, activeRules) {
     ];
   }
 
-  // "Otro / Solo Reglas"
+  // Fallback for custom or general
   return [
     ...preRules,
     ...postRules,
   ];
 }
 
-function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, onCancel, onSave }) {
+function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, accountSize, existing, onCancel, onSave }) {
   const isEditing = !!existing;
+  const accountSizeNum = getAccountSizeNum(accountSize);
 
   // Edit Mode state
   const [editTraded, setEditTraded] = useState(existing ? existing.traded : true);
@@ -418,6 +459,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   const [editUsd, setEditUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
   const [editPct, setEditPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
   const [editModel, setEditModel] = useState(existing?.model || "Modelo 1: Reversal");
+  const [editIndisciplineReasons, setEditIndisciplineReasons] = useState(existing?.indisciplineReasons || []);
   const [editAnswers, setEditAnswers] = useState(() => {
     if (existing && existing.answers && existing.answers.length > 0) {
       return existing.answers;
@@ -431,6 +473,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   const [motive, setMotive] = useState(existing?.motive || "");
   const [qIndex, setQIndex] = useState(0);
   const [selectedModel, setSelectedModel] = useState(existing?.model || "Modelo 1: Reversal");
+  const [selectedIndiscipline, setSelectedIndiscipline] = useState(existing?.indisciplineReasons || []);
   
   const currentRules = getRulesForModel(selectedModel, activeRules);
   const totalQ = currentRules.length;
@@ -445,6 +488,50 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   const [usd, setUsd] = useState(existing?.result?.usd != null ? String(Math.abs(existing.result.usd)) : "");
   const [pct, setPct] = useState(existing?.result?.pct != null ? String(Math.abs(existing.result.pct)) : "");
 
+  function handleUsdChange(val) {
+    setUsd(val);
+    const num = parseFloat(val);
+    if (!isNaN(num) && accountSizeNum > 0) {
+      const calculatedPct = (num / accountSizeNum) * 100;
+      setPct(String(Math.round(calculatedPct * 1000) / 1000));
+    } else if (val === "") {
+      setPct("");
+    }
+  }
+
+  function handlePctChange(val) {
+    setPct(val);
+    const num = parseFloat(val);
+    if (!isNaN(num) && accountSizeNum > 0) {
+      const calculatedUsd = (num / 100) * accountSizeNum;
+      setUsd(String(Math.round(calculatedUsd * 100) / 100));
+    } else if (val === "") {
+      setUsd("");
+    }
+  }
+
+  function handleEditUsdChange(val) {
+    setEditUsd(val);
+    const num = parseFloat(val);
+    if (!isNaN(num) && accountSizeNum > 0) {
+      const calculatedPct = (num / accountSizeNum) * 100;
+      setEditPct(String(Math.round(calculatedPct * 1000) / 1000));
+    } else if (val === "") {
+      setEditPct("");
+    }
+  }
+
+  function handleEditPctChange(val) {
+    setEditPct(val);
+    const num = parseFloat(val);
+    if (!isNaN(num) && accountSizeNum > 0) {
+      const calculatedUsd = (num / 100) * accountSizeNum;
+      setEditUsd(String(Math.round(calculatedUsd * 100) / 100));
+    } else if (val === "") {
+      setEditUsd("");
+    }
+  }
+
   function answerCurrent(ok) {
     const next = [...answers];
     next[qIndex] = ok;
@@ -456,12 +543,17 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   function back() {
     if (step === "motive") setStep("ask");
     else if (step === "model-select") setStep("ask");
+    else if (step === "indiscipline-select") setStep("model-select");
     else if (step === "q") {
       if (qIndex === 0) setStep("model-select");
       else setQIndex(qIndex - 1);
     } else if (step === "result") {
-      setStep("q");
-      setQIndex(totalQ - 1);
+      if (selectedModel === "Trade Fuera de Sistema / Indisciplina") {
+        setStep("indiscipline-select");
+      } else {
+        setStep("q");
+        setQIndex(totalQ - 1);
+      }
     } else if (step === "summary") setStep("result");
   }
 
@@ -480,8 +572,10 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
   }
 
   function finalizeTraded() {
-    const rulesOk = answers.filter(Boolean).length;
-    const status = totalQ === 0 || rulesOk === totalQ ? "disciplined" : "failed";
+    const isIndiscipline = selectedModel === "Trade Fuera de Sistema / Indisciplina";
+    const rulesOk = isIndiscipline ? 0 : answers.filter(Boolean).length;
+    const rulesTotalValue = isIndiscipline ? 0 : totalQ;
+    const status = isIndiscipline ? "failed" : (totalQ === 0 || rulesOk === totalQ ? "disciplined" : "failed");
     const sign = resultType === "loss" ? -1 : resultType === "be" ? 0 : 1;
     const result = resultType
       ? {
@@ -494,9 +588,10 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
       day: dayNumber,
       phase,
       traded: true,
-      motive: null,
-      answers: currentRules.map((r, i) => ({ text: r.text, ok: !!answers[i] })),
-      rulesTotal: totalQ,
+      motive: isIndiscipline ? `Indisciplina: ${selectedIndiscipline.join(", ")}` : null,
+      indisciplineReasons: isIndiscipline ? selectedIndiscipline : null,
+      answers: isIndiscipline ? [] : currentRules.map((r, i) => ({ text: r.text, ok: !!answers[i] })),
+      rulesTotal: rulesTotalValue,
       rulesOk,
       status,
       result,
@@ -506,23 +601,28 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
   // If in Edit Mode, render single-screen editor instead of step-by-step wizard
   if (isEditing) {
-    const editRulesOk = editAnswers.filter(a => a.ok).length;
-    const editTotalQ = editAnswers.length;
-    const editDisciplined = editTotalQ === 0 || editRulesOk === editTotalQ;
+    const isIndisciplineEdit = editModel === "Trade Fuera de Sistema / Indisciplina";
+    const editRulesOk = isIndisciplineEdit ? 0 : editAnswers.filter(a => a.ok).length;
+    const editTotalQ = isIndisciplineEdit ? 0 : editAnswers.length;
+    const editDisciplined = isIndisciplineEdit ? false : (editTotalQ === 0 || editRulesOk === editTotalQ);
 
     function changeEditModel(mName) {
       setEditModel(mName);
-      const newRules = getRulesForModel(mName, activeRules);
-      const nextAnswers = newRules.map(r => {
-        const match = editAnswers.find(a => a.text === r.text);
-        return { text: r.text, ok: match ? match.ok : true };
-      });
-      setEditAnswers(nextAnswers);
+      if (mName === "Trade Fuera de Sistema / Indisciplina") {
+        setEditAnswers([]);
+      } else {
+        const newRules = getRulesForModel(mName, activeRules);
+        const nextAnswers = newRules.map(r => {
+          const match = editAnswers.find(a => a.text === r.text);
+          return { text: r.text, ok: match ? match.ok : true };
+        });
+        setEditAnswers(nextAnswers);
+      }
     }
 
     function handleToggleTraded(isTraded) {
       setEditTraded(isTraded);
-      if (isTraded && editAnswers.length === 0) {
+      if (isTraded && editAnswers.length === 0 && editModel !== "Trade Fuera de Sistema / Indisciplina") {
         const newRules = getRulesForModel(editModel, activeRules);
         setEditAnswers(newRules.map(r => ({ text: r.text, ok: true })));
       }
@@ -530,8 +630,10 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
     function handleSaveEdit() {
       if (editTraded) {
-        const rulesOk = editAnswers.filter(a => a.ok).length;
-        const status = editTotalQ === 0 || rulesOk === editTotalQ ? "disciplined" : "failed";
+        const isIndiscipline = editModel === "Trade Fuera de Sistema / Indisciplina";
+        const rulesOk = isIndiscipline ? 0 : editAnswers.filter(a => a.ok).length;
+        const rulesTotalValue = isIndiscipline ? 0 : editTotalQ;
+        const status = isIndiscipline ? "failed" : (editTotalQ === 0 || rulesOk === editTotalQ ? "disciplined" : "failed");
         const sign = editResultType === "loss" ? -1 : editResultType === "be" ? 0 : 1;
         const result = editResultType
           ? {
@@ -545,9 +647,10 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
           day: dayNumber,
           phase,
           traded: true,
-          motive: null,
-          answers: editAnswers,
-          rulesTotal: editTotalQ,
+          motive: isIndiscipline ? `Indisciplina: ${editIndisciplineReasons.join(", ")}` : null,
+          indisciplineReasons: isIndiscipline ? editIndisciplineReasons : null,
+          answers: isIndiscipline ? [] : editAnswers,
+          rulesTotal: rulesTotalValue,
           rulesOk,
           status,
           result,
@@ -626,59 +729,100 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
           {editTraded ? (
             <>
-              {/* Rules List */}
-              {editTotalQ > 0 && (
+              {/* Rules List / Indiscipline Reasons selection */}
+              {editModel === "Trade Fuera de Sistema / Indisciplina" ? (
                 <Card>
-                  <div className="flex items-center justify-between mb-3">
-                    <label className="text-xs font-semibold" style={{ color: T.mid }}>
-                      CUMPLIMIENTO DE REGLAS
-                    </label>
-                    <span className="text-xs font-semibold" style={{ color: editDisciplined ? T.green : T.red }}>
-                      {editRulesOk} / {editTotalQ} cumplidas
-                    </span>
-                  </div>
-                  <div className="space-y-3">
-                    {editAnswers.map((ans, idx) => (
-                      <div key={idx} className="flex items-start justify-between gap-3 py-2 border-b border-dashed" style={{ borderColor: T.border }}>
-                        <span className="text-sm flex-1 leading-snug" style={{ color: ans.ok ? T.hi : T.mid }}>
-                          {ans.text}
-                        </span>
-                        <div className="flex rounded-lg overflow-hidden shrink-0" style={{ border: `1px solid ${T.border}` }}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = [...editAnswers];
-                              next[idx] = { ...next[idx], ok: true };
-                              setEditAnswers(next);
-                            }}
-                            className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                            style={{
-                              background: ans.ok ? T.green : "transparent",
-                              color: ans.ok ? "#0A0E13" : T.mid,
-                            }}
-                          >
-                            Sí
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = [...editAnswers];
-                              next[idx] = { ...next[idx], ok: false };
-                              setEditAnswers(next);
-                            }}
-                            className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
-                            style={{
-                              background: !ans.ok ? T.red : "transparent",
-                              color: !ans.ok ? "#0A0E13" : T.mid,
-                            }}
-                          >
-                            No
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                  <label className="text-xs font-semibold block mb-3" style={{ color: T.red }}>
+                    DESENCADENANTES DE INDISCIPLINA (Selecciona uno o más)
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 text-left">
+                    {[
+                      "FOMO (Fear of Missing Out)",
+                      "Revenge Trading (Revancha)",
+                      "Overtrading (Sobreoperar)",
+                      "Sobre-lotaje / Riesgo Excesivo",
+                      "Operar sin Setup (Gambling / Corazonada)",
+                      "Operar fuera de horario"
+                    ].map(reason => {
+                      const active = editIndisciplineReasons.includes(reason);
+                      return (
+                        <button
+                          key={reason}
+                          type="button"
+                          onClick={() => {
+                            if (active) {
+                              setEditIndisciplineReasons(editIndisciplineReasons.filter(r => r !== reason));
+                            } else {
+                              setEditIndisciplineReasons([...editIndisciplineReasons, reason]);
+                            }
+                          }}
+                          className="rounded-xl px-4 py-3 text-sm text-left cursor-pointer transition-all border"
+                          style={{
+                            background: active ? `${T.red}15` : T.surface2,
+                            borderColor: active ? T.red : T.border,
+                            color: active ? T.red : T.hi,
+                          }}
+                        >
+                          {reason}
+                        </button>
+                      );
+                    })}
                   </div>
                 </Card>
+              ) : (
+                editTotalQ > 0 && (
+                  <Card>
+                    <div className="flex items-center justify-between mb-3">
+                      <label className="text-xs font-semibold" style={{ color: T.mid }}>
+                        CUMPLIMIENTO DE REGLAS
+                      </label>
+                      <span className="text-xs font-semibold" style={{ color: editDisciplined ? T.green : T.red }}>
+                        {editRulesOk} / {editTotalQ} cumplidas
+                      </span>
+                    </div>
+                    <div className="space-y-3">
+                      {editAnswers.map((ans, idx) => (
+                        <div key={idx} className="flex items-start justify-between gap-3 py-2 border-b border-dashed" style={{ borderColor: T.border }}>
+                          <span className="text-sm flex-1 leading-snug" style={{ color: ans.ok ? T.hi : T.mid }}>
+                            {ans.text}
+                          </span>
+                          <div className="flex rounded-lg overflow-hidden shrink-0" style={{ border: `1px solid ${T.border}` }}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...editAnswers];
+                                next[idx] = { ...next[idx], ok: true };
+                                setEditAnswers(next);
+                              }}
+                              className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                              style={{
+                                background: ans.ok ? T.green : "transparent",
+                                color: ans.ok ? "#0A0E13" : T.mid,
+                              }}
+                            >
+                              Sí
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = [...editAnswers];
+                                next[idx] = { ...next[idx], ok: false };
+                                setEditAnswers(next);
+                              }}
+                              className="px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                              style={{
+                                background: !ans.ok ? T.red : "transparent",
+                                color: !ans.ok ? "#0A0E13" : T.mid,
+                              }}
+                            >
+                              No
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </Card>
+                )
               )}
 
               {/* Financial Outcome */}
@@ -717,7 +861,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                         </label>
                         <input
                           value={editUsd}
-                          onChange={e => setEditUsd(e.target.value)}
+                          onChange={e => handleEditUsdChange(e.target.value)}
                           inputMode="decimal"
                           placeholder="70"
                           className="w-full rounded-xl px-3 py-3 text-sm outline-none mt-1"
@@ -732,7 +876,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                         </label>
                         <input
                           value={editPct}
-                          onChange={e => setEditPct(e.target.value)}
+                          onChange={e => handleEditPctChange(e.target.value)}
                           inputMode="decimal"
                           placeholder="1.4"
                           className="w-full rounded-xl px-3 py-3 text-sm outline-none mt-1"
@@ -753,7 +897,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                   {[
                     "Modelo 1: Reversal",
                     "Modelo 2: Continuación",
-                    "Otro / Solo Reglas",
+                    "Trade Fuera de Sistema / Indisciplina",
                   ].map(mName => (
                     <button
                       key={mName}
@@ -766,7 +910,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                         color: editModel === mName ? T.accent : T.mid,
                       }}
                     >
-                      {mName.split(":")[1]?.trim() || mName}
+                      {mName === "Trade Fuera de Sistema / Indisciplina" ? "Fuera de Sistema" : (mName.split(":")[1]?.trim() || mName)}
                     </button>
                   ))}
                 </div>
@@ -891,15 +1035,20 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
               {[
                 { id: "Modelo 1: Reversal", name: "Modelo 1: Reversal", desc: "Sweep limpio 15M + MSS en 5M/1M + displacement" },
                 { id: "Modelo 2: Continuación", name: "Modelo 2: Continuación", desc: "No rango + retroceso profundo 50%-79%" },
-                { id: "Otro / Solo Reglas", name: "Otro / Solo Reglas", desc: "Cumplimiento general de reglas maestras y gestión" },
+                { id: "Trade Fuera de Sistema / Indisciplina", name: "Trade Fuera de Sistema / Indisciplina", desc: "Operación por FOMO, revancha, sin setup o indisciplinada" },
               ].map(m => (
                 <button
                   key={m.id}
                   onClick={() => {
                     setSelectedModel(m.id);
-                    setAnswers([]);
-                    setQIndex(0);
-                    setStep("q");
+                    if (m.id === "Trade Fuera de Sistema / Indisciplina") {
+                      setSelectedIndiscipline([]);
+                      setStep("indiscipline-select");
+                    } else {
+                      setAnswers([]);
+                      setQIndex(0);
+                      setStep("q");
+                    }
                   }}
                   className="rounded-xl px-4 py-3.5 text-left cursor-pointer border transition-all"
                   style={{
@@ -912,6 +1061,53 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                 </button>
               ))}
             </div>
+          </div>
+        )}
+
+        {step === "indiscipline-select" && (
+          <div className="w-full max-w-sm text-center">
+            <h2 className="text-xl font-bold mb-2" style={{ color: T.red }}>Desencadenantes de Indisciplina</h2>
+            <p className="text-sm mb-6" style={{ color: T.mid }}>
+              Selecciona uno o varios motivos por los que tomaste este trade fuera de tu sistema de reglas.
+            </p>
+            <div className="grid grid-cols-1 gap-2 mb-6 text-left max-h-[45vh] overflow-y-auto pr-1">
+              {[
+                "FOMO (Fear of Missing Out)",
+                "Revenge Trading (Revancha)",
+                "Overtrading (Sobreoperar)",
+                "Sobre-lotaje / Riesgo Excesivo",
+                "Operar sin Setup (Gambling / Corazonada)",
+                "Operar fuera de horario"
+              ].map(reason => {
+                const active = selectedIndiscipline.includes(reason);
+                return (
+                  <button
+                    key={reason}
+                    onClick={() => {
+                      if (active) {
+                        setSelectedIndiscipline(selectedIndiscipline.filter(r => r !== reason));
+                      } else {
+                        setSelectedIndiscipline([...selectedIndiscipline, reason]);
+                      }
+                    }}
+                    className="rounded-xl px-4 py-3 text-sm text-left cursor-pointer transition-all border"
+                    style={{
+                      background: active ? `${T.red}15` : T.surface2,
+                      borderColor: active ? T.red : T.border,
+                      color: active ? T.red : T.hi,
+                    }}
+                  >
+                    {reason}
+                  </button>
+                );
+              })}
+            </div>
+            <BigButton
+              disabled={selectedIndiscipline.length === 0}
+              onClick={() => setStep("result")}
+            >
+              Continuar
+            </BigButton>
           </div>
         )}
 
@@ -1001,7 +1197,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                     </label>
                     <input
                       value={usd}
-                      onChange={e => setUsd(e.target.value)}
+                      onChange={e => handleUsdChange(e.target.value)}
                       inputMode="decimal"
                       placeholder="70"
                       className="w-full rounded-xl px-3 py-3 text-sm outline-none mt-1"
@@ -1016,7 +1212,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
                     </label>
                     <input
                       value={pct}
-                      onChange={e => setPct(e.target.value)}
+                      onChange={e => handlePctChange(e.target.value)}
                       inputMode="decimal"
                       placeholder="1.4"
                       className="w-full rounded-xl px-3 py-3 text-sm outline-none mt-1"
@@ -1035,31 +1231,49 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 
         {step === "summary" &&
           (() => {
-            const rulesOk = answers.filter(Boolean).length;
-            const disciplined = totalQ === 0 || rulesOk === totalQ;
+            const isIndiscipline = selectedModel === "Trade Fuera de Sistema / Indisciplina";
+            const rulesOk = isIndiscipline ? 0 : answers.filter(Boolean).length;
+            const disciplined = isIndiscipline ? false : (totalQ === 0 || rulesOk === totalQ);
             const firstFailIdx = answers.findIndex(a => !a);
             return (
               <div className="w-full max-w-sm text-center">
-                <div className="text-5xl mb-4">{disciplined ? "🟢" : "🔴"}</div>
+                <div className="text-5xl mb-4">{isIndiscipline ? "🚨" : (disciplined ? "🟢" : "🔴")}</div>
                 <div className="text-sm font-semibold mb-1" style={{ color: T.mid }}>
-                  {rulesOk} / {totalQ} reglas cumplidas
+                  {isIndiscipline ? "Operación Indisciplinada" : `${rulesOk} / ${totalQ} reglas cumplidas`}
                 </div>
                 <h2 className="text-xl font-bold mb-4" style={{ color: disciplined ? T.green : T.red }}>
-                  {disciplined ? "Día disciplinado" : "Día fallido"}
+                  {isIndiscipline ? "Fuera de Sistema" : (disciplined ? "Día disciplinado" : "Día fallido")}
                 </h2>
-                {!disciplined && firstFailIdx > -1 && (
+                {isIndiscipline ? (
                   <Card className="mb-4 text-left">
-                    <div className="text-xs font-semibold mb-1" style={{ color: T.mid }}>
-                      Regla incumplida
+                    <div className="text-xs font-semibold mb-1.5" style={{ color: T.red }}>
+                      Desencadenantes de Indisciplina
                     </div>
-                    <div className="text-sm">{currentRules[firstFailIdx]?.text}</div>
-                    <div className="text-xs mt-1" style={{ color: T.red }}>
-                      ✗ No
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {selectedIndiscipline.map(reason => (
+                        <span key={reason} className="text-xs px-2.5 py-1 rounded-full font-semibold" style={{ background: `${T.red}15`, color: T.red, border: `1px solid ${T.red}30` }}>
+                          {reason}
+                        </span>
+                      ))}
                     </div>
                   </Card>
+                ) : (
+                  !disciplined && firstFailIdx > -1 && (
+                    <Card className="mb-4 text-left">
+                      <div className="text-xs font-semibold mb-1" style={{ color: T.mid }}>
+                        Regla incumplida
+                      </div>
+                      <div className="text-sm">{currentRules[firstFailIdx]?.text}</div>
+                      <div className="text-xs mt-1" style={{ color: T.red }}>
+                        ✗ No
+                      </div>
+                    </Card>
+                  )
                 )}
                 <p className="text-sm mb-6 leading-relaxed" style={{ color: T.mid }}>
-                  {disciplined
+                  {isIndiscipline
+                    ? "Tomar trades fuera del sistema daña tu psicología a largo plazo. Registra y aprende."
+                    : disciplined
                     ? resultType === "loss"
                       ? "Perder respetando tu plan sigue siendo un día exitoso."
                       : "Cumpliste tu proceso. Eso es lo que cuenta."
@@ -1075,7 +1289,7 @@ function RegisterWizard({ dayNumber, phase, activeRules, resultUnit, existing, o
 }
 
 /* ================= HOME ================= */
-function HomeScreen({ state, stats, onRegister, onOpenFunded, onSelectDay }) {
+function HomeScreen({ state, stats, onRegister, onOpenFunded, onSelectDay, onOpenAccountManager }) {
   const { config } = state;
   const day = Math.min(config.currentDay, config.duration);
   const pct = Math.round(((day - 1) / config.duration) * 100);
@@ -1084,6 +1298,26 @@ function HomeScreen({ state, stats, onRegister, onOpenFunded, onSelectDay }) {
 
   return (
     <div className="px-5 pt-6 pb-4">
+      {/* Account Switcher Header */}
+      <div className="flex items-center justify-between mb-4 pb-4 border-b" style={{ borderColor: T.border }}>
+        <div className="flex items-center gap-2 cursor-pointer" onClick={onOpenAccountManager}>
+          <span className="text-xl">💼</span>
+          <div>
+            <div className="text-[10px] font-bold tracking-wider" style={{ color: T.low }}>CUENTA ACTIVA</div>
+            <div className="text-sm font-bold flex items-center gap-1 hover:underline" style={{ color: T.hi }}>
+              {config.accountName || config.company || "Cuenta Principal"} <span className="text-[9px]" style={{ color: T.accent }}>▼</span>
+            </div>
+          </div>
+        </div>
+        <button
+          onClick={onOpenAccountManager}
+          className="text-xs px-3 py-1.5 rounded-lg font-semibold cursor-pointer border hover:bg-opacity-80 transition-colors"
+          style={{ background: T.surface2, borderColor: T.border, color: T.mid }}
+        >
+          Cuentas
+        </button>
+      </div>
+
       <div className="flex items-center justify-between mb-1">
         <div>
           <h1 className="text-sm font-bold tracking-wide" style={{ color: T.mid }}>
@@ -1377,7 +1611,7 @@ function DayDetailModal({ rec, onClose, onEdit }) {
         className="w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 max-h-[85vh] overflow-y-auto"
         style={{ background: T.surface, border: `1px solid ${T.border}`, color: T.hi }}
       >
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between mb-2">
           <h2 className="text-lg font-bold">Día {rec.day}</h2>
           <button
             onClick={onClose}
@@ -1387,6 +1621,11 @@ function DayDetailModal({ rec, onClose, onEdit }) {
             ✕
           </button>
         </div>
+        
+        <div className="text-xs mb-4" style={{ color: T.low }}>
+          Registrado el: {rec.registeredAt || "—"}
+        </div>
+
         <div className="flex items-center gap-2 mb-4">
           <span className="text-lg">{m.emoji}</span>
           <span className="font-semibold" style={{ color: m.color }}>
@@ -1394,11 +1633,13 @@ function DayDetailModal({ rec, onClose, onEdit }) {
           </span>
           <Badge>{rec.phase === "fondeada" ? "Fondeada" : "Evaluación"}</Badge>
         </div>
+        
         {rec.status === "no-trade" && rec.motive && (
           <p className="text-sm mb-4" style={{ color: T.mid }}>
             Motivo: {rec.motive}
           </p>
         )}
+        
         {rec.result && (
           <p className="text-sm mb-2">
             Resultado:{" "}
@@ -1408,11 +1649,26 @@ function DayDetailModal({ rec, onClose, onEdit }) {
             </span>
           </p>
         )}
+        
         {rec.traded && rec.model && (
           <p className="text-sm mb-2">
             Modelo: <span className="font-semibold" style={{ color: T.accent }}>{rec.model}</span>
           </p>
         )}
+
+        {rec.indisciplineReasons && rec.indisciplineReasons.length > 0 && (
+          <div className="mb-4">
+            <p className="text-sm font-semibold mb-1.5" style={{ color: T.red }}>Desencadenantes de Indisciplina:</p>
+            <div className="flex flex-wrap gap-1.5">
+              {rec.indisciplineReasons.map(reason => (
+                <span key={reason} className="text-xs px-2.5 py-1 rounded-full font-semibold" style={{ background: `${T.red}15`, color: T.red, border: `1px solid ${T.red}30` }}>
+                  {reason}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        
         {rec.rulesTotal > 0 && (
           <>
             <p className="text-sm mb-3">
@@ -1440,8 +1696,10 @@ function DayDetailModal({ rec, onClose, onEdit }) {
 }
 
 /* ================= RULES ================= */
-function RulesScreen({ state, setState, onGoFunded, onResetChallenge }) {
-  const [tab, setTab] = useState(state.config.phase === "fondeada" ? "fondeada" : "evaluacion");
+function RulesScreen({ state, setState, onGoFunded, onResetChallenge, onOpenAccountManager }) {
+  const activeAccount = state.accounts?.find(a => a.id === state.currentAccountId) || state.accounts?.[0];
+  const { config, rules } = activeAccount;
+  const [tab, setTab] = useState(config.phase === "fondeada" ? "fondeada" : "evaluacion");
 
   const CATEGORIES = [
     { id: "pre", label: "Comunes (Antes del trade)", desc: "Se validan siempre, antes de entrar al mercado." },
@@ -1451,29 +1709,87 @@ function RulesScreen({ state, setState, onGoFunded, onResetChallenge }) {
   ];
 
   function updateRule(phase, id, patch) {
-    setState(s => ({
-      ...s,
-      rules: { ...s.rules, [phase]: s.rules[phase].map(r => (r.id === id ? { ...r, ...patch } : r)) },
-    }));
-  }
-  function addRule(phase, category) {
-    const id = `${phase}-${Date.now()}`;
-    setState(s => ({
-      ...s,
-      rules: { ...s.rules, [phase]: [...s.rules[phase], { id, text: "Nueva regla personalizada...", active: true, category }] },
-    }));
-  }
-  function removeRule(phase, id) {
-    setState(s => ({
-      ...s,
-      rules: { ...s.rules, [phase]: s.rules[phase].filter(r => r.id !== id) },
-    }));
+    setState(s => {
+      const nextAccounts = s.accounts.map(acc => {
+        if (acc.id === s.currentAccountId) {
+          return {
+            ...acc,
+            rules: {
+              ...acc.rules,
+              [phase]: acc.rules[phase].map(r => (r.id === id ? { ...r, ...patch } : r)),
+            },
+          };
+        }
+        return acc;
+      });
+      return { ...s, accounts: nextAccounts };
+    });
   }
 
-  const list = state.rules[tab] || [];
+  function addRule(phase, category) {
+    const id = `${phase}-${Date.now()}`;
+    setState(s => {
+      const nextAccounts = s.accounts.map(acc => {
+        if (acc.id === s.currentAccountId) {
+          return {
+            ...acc,
+            rules: {
+              ...acc.rules,
+              [phase]: [
+                ...acc.rules[phase],
+                { id, text: "Nueva regla personalizada...", active: true, category },
+              ],
+            },
+          };
+        }
+        return acc;
+      });
+      return { ...s, accounts: nextAccounts };
+    });
+  }
+
+  function removeRule(phase, id) {
+    setState(s => {
+      const nextAccounts = s.accounts.map(acc => {
+        if (acc.id === s.currentAccountId) {
+          return {
+            ...acc,
+            rules: {
+              ...acc.rules,
+              [phase]: acc.rules[phase].filter(r => r.id !== id),
+            },
+          };
+        }
+        return acc;
+      });
+      return { ...s, accounts: nextAccounts };
+    });
+  }
+
+  const list = rules[tab] || [];
 
   return (
     <div className="px-5 pt-6 pb-20">
+      {/* Account Switcher Header */}
+      <div className="flex items-center justify-between mb-4 pb-4 border-b" style={{ borderColor: T.border }}>
+        <div className="flex items-center gap-2 cursor-pointer" onClick={onOpenAccountManager}>
+          <span className="text-xl">💼</span>
+          <div>
+            <div className="text-[10px] font-bold tracking-wider" style={{ color: T.low }}>CUENTA ACTIVA</div>
+            <div className="text-sm font-bold flex items-center gap-1 hover:underline" style={{ color: T.hi }}>
+              {config.accountName || config.company || "Cuenta Principal"} <span className="text-[9px]" style={{ color: T.accent }}>▼</span>
+            </div>
+          </div>
+        </div>
+        <button
+          onClick={onOpenAccountManager}
+          className="text-xs px-3 py-1.5 rounded-lg font-semibold cursor-pointer border hover:bg-opacity-80 transition-colors"
+          style={{ background: T.surface2, borderColor: T.border, color: T.mid }}
+        >
+          Cuentas
+        </button>
+      </div>
+
       <h1 className="text-xl font-bold mb-1">Reglas del Sistema</h1>
       <p className="text-xs mb-4" style={{ color: T.mid }}>
         Personaliza las reglas por modelo. Se filtrarán automáticamente en tu registro diario.
@@ -1495,7 +1811,7 @@ function RulesScreen({ state, setState, onGoFunded, onResetChallenge }) {
         ))}
       </div>
 
-      {tab === "evaluacion" && state.config.phase === "evaluacion" && (
+      {tab === "evaluacion" && config.phase === "evaluacion" && (
         <Card className="mb-6">
           <p className="text-xs mb-3" style={{ color: T.mid }}>
             ¿Superaste las metas de evaluación? Pasa a la fase de fondeada para seguir tu reto.
@@ -1734,9 +2050,9 @@ function CompletionScreen({ state, stats, onNewChallenge }) {
         <p className="text-sm">
           Modelo 2 (Continuación): <span className="font-semibold">{stats.models?.["Modelo 2: Continuación"] || 0} veces</span>
         </p>
-        {stats.models?.["Otro / Solo Reglas"] > 0 && (
+        {stats.models?.["Trade Fuera de Sistema / Indisciplina"] > 0 && (
           <p className="text-sm">
-            Otro / Solo Reglas: <span className="font-semibold">{stats.models["Otro / Solo Reglas"]} veces</span>
+            Fuera de Sistema / Indisciplina: <span className="font-semibold" style={{ color: T.red }}>{stats.models["Trade Fuera de Sistema / Indisciplina"]} veces</span>
           </p>
         )}
       </Card>
@@ -1804,6 +2120,7 @@ export default function App() {
   const [showFundedConfirm, setShowFundedConfirm] = useState(false);
   const [showCelebration, setShowCelebration] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [showAccountManager, setShowAccountManager] = useState(false);
 
   if (state === null) {
     return (
@@ -1820,62 +2137,108 @@ export default function App() {
     return (
       <Onboarding
         onFinish={({ duration, accountName, company, accountSize, marketType }) => {
-          setState(s => ({
-            ...s,
-            onboarded: true,
+          const firstAcc = {
+            id: "account-1",
+            name: accountName || company || "Cuenta Principal",
             config: {
-              ...s.config,
+              ...defaultConfig(),
               duration,
               accountName,
               company,
               accountSize,
               marketType,
+              phase: "evaluacion",
+              currentDay: 1,
             },
+            rules: { evaluacion: defaultRules("ev"), fondeada: defaultRules("fd") },
+            days: {},
+            bestStreak: 0,
+          };
+          setState(s => ({
+            ...s,
+            onboarded: true,
+            currentAccountId: "account-1",
+            accounts: [firstAcc],
           }));
         }}
       />
     );
   }
 
-  const stats = computeStats(state);
-  const isComplete = state.config.currentDay > state.config.duration;
-  const activeRulesFor = phase => state.rules[phase].filter(r => r.active);
+  const currentAccount = state.accounts?.find(a => a.id === state.currentAccountId) || state.accounts?.[0];
+  if (!currentAccount) {
+    return (
+      <div
+        className="min-h-screen flex items-center justify-center"
+        style={{ background: T.bg, color: T.mid }}
+      >
+        <p className="text-sm">No hay cuentas configuradas.</p>
+      </div>
+    );
+  }
+
+  const { config, rules, days } = currentAccount;
+  const stats = computeStats(currentAccount);
+  const isComplete = config.currentDay > config.duration;
+  const activeRulesFor = phase => rules[phase].filter(r => r.active);
+
+  const updateActiveAccount = (updater) => {
+    setState(s => {
+      const nextAccounts = s.accounts.map(acc => {
+        if (acc.id === s.currentAccountId) {
+          return updater(acc);
+        }
+        return acc;
+      });
+      return { ...s, accounts: nextAccounts };
+    });
+  };
 
   function handleSaveDay(rec) {
-    setState(s => {
-      const nextDays = { ...s.days, [rec.day]: rec };
-      let nextConfig = s.config;
-      if (rec.day === s.config.currentDay) {
-        nextConfig = { ...s.config, currentDay: s.config.currentDay + 1 };
+    updateActiveAccount(acc => {
+      const existing = acc.days[rec.day];
+      const nowString = new Date().toLocaleString("es-ES", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      const stampedRec = {
+        ...rec,
+        registeredAt: existing?.registeredAt || nowString,
+        updatedAt: nowString,
+      };
+      const nextDays = { ...acc.days, [stampedRec.day]: stampedRec };
+      let nextConfig = acc.config;
+      if (stampedRec.day === acc.config.currentDay) {
+        nextConfig = { ...acc.config, currentDay: acc.config.currentDay + 1 };
       }
-      return { ...s, days: nextDays, config: nextConfig };
+      return { ...acc, days: nextDays, config: nextConfig };
     });
     setShowRegister(false);
     setEditingDay(null);
   }
 
   function confirmFunded() {
-    setState(s => ({
-      ...s,
-      config: { ...s.config, phase: "fondeada", fundedSinceDay: s.config.currentDay },
+    updateActiveAccount(acc => ({
+      ...acc,
+      config: { ...acc.config, phase: "fondeada", fundedSinceDay: acc.config.currentDay },
     }));
     setShowFundedConfirm(false);
     setShowCelebration(true);
   }
 
   function doResetChallenge() {
-    setState(s => ({
-      ...defaultState(),
-      onboarded: true,
-      rules: s.rules,
+    updateActiveAccount(acc => ({
+      ...acc,
+      days: {},
+      bestStreak: 0,
       config: {
-        ...defaultConfig(),
-        duration: s.config.duration,
-        accountName: s.config.accountName,
-        company: s.config.company,
-        accountSize: s.config.accountSize,
-        marketType: s.config.marketType,
-        appName: s.config.appName,
+        ...acc.config,
+        currentDay: 1,
+        fundedSinceDay: null,
+        phase: "evaluacion",
       },
     }));
     setShowResetConfirm(false);
@@ -1883,25 +2246,22 @@ export default function App() {
   }
 
   function startNewChallengeAfterCompletion() {
-    setState(s => ({
-      ...defaultState(),
-      onboarded: true,
-      rules: s.rules,
+    updateActiveAccount(acc => ({
+      ...acc,
+      days: {},
+      bestStreak: 0,
       config: {
-        ...defaultConfig(),
-        duration: s.config.duration,
-        accountName: s.config.accountName,
-        company: s.config.company,
-        accountSize: s.config.accountSize,
-        marketType: s.config.marketType,
-        appName: s.config.appName,
+        ...acc.config,
+        currentDay: 1,
+        fundedSinceDay: null,
+        phase: "evaluacion",
       },
     }));
     setTab("home");
   }
 
-  const dayForWizard = editingDay || state.config.currentDay;
-  const phaseForWizard = state.days[dayForWizard]?.phase || state.config.phase;
+  const dayForWizard = editingDay || config.currentDay;
+  const phaseForWizard = days[dayForWizard]?.phase || config.phase;
 
   return (
     <div
@@ -1915,13 +2275,13 @@ export default function App() {
       <div className="max-w-md mx-auto">
         {isComplete && tab === "home" ? (
           <CompletionScreen
-            state={state}
+            state={currentAccount}
             stats={stats}
             onNewChallenge={startNewChallengeAfterCompletion}
           />
         ) : tab === "home" ? (
           <HomeScreen
-            state={state}
+            state={currentAccount}
             stats={stats}
             onRegister={() => {
               setEditingDay(null);
@@ -1929,15 +2289,17 @@ export default function App() {
             }}
             onOpenFunded={() => setShowFundedConfirm(true)}
             onSelectDay={d => setSelectedDay(d)}
+            onOpenAccountManager={() => setShowAccountManager(true)}
           />
         ) : tab === "calendar" ? (
-          <CalendarScreen state={state} onSelectDay={d => setSelectedDay(d)} />
+          <CalendarScreen state={currentAccount} onSelectDay={d => setSelectedDay(d)} />
         ) : (
           <RulesScreen
             state={state}
             setState={setState}
             onGoFunded={() => setShowFundedConfirm(true)}
             onResetChallenge={() => setShowResetConfirm(true)}
+            onOpenAccountManager={() => setShowAccountManager(true)}
           />
         )}
       </div>
@@ -1949,8 +2311,9 @@ export default function App() {
           dayNumber={dayForWizard}
           phase={phaseForWizard}
           activeRules={activeRulesFor(phaseForWizard)}
-          resultUnit={state.config.resultUnit}
-          existing={editingDay ? state.days[editingDay] : null}
+          resultUnit={config.resultUnit}
+          accountSize={config.accountSize}
+          existing={editingDay ? days[editingDay] : null}
           onCancel={() => {
             setShowRegister(false);
             setEditingDay(null);
@@ -1959,9 +2322,9 @@ export default function App() {
         />
       )}
 
-      {selectedDay && state.days[selectedDay] && (
+      {selectedDay && days[selectedDay] && (
         <DayDetailModal
-          rec={state.days[selectedDay]}
+          rec={days[selectedDay]}
           onClose={() => setSelectedDay(null)}
           onEdit={d => {
             setSelectedDay(null);
@@ -1983,8 +2346,16 @@ export default function App() {
 
       {showCelebration && (
         <CelebrationOverlay
-          day={state.config.currentDay}
+          day={config.currentDay}
           onClose={() => setShowCelebration(false)}
+        />
+      )}
+
+      {showAccountManager && (
+        <AccountManagerModal
+          state={state}
+          setState={setState}
+          onClose={() => setShowAccountManager(false)}
         />
       )}
 
@@ -2003,6 +2374,323 @@ export default function App() {
           tone="danger"
         />
       )}
+    </div>
+  );
+}
+
+/* ================= ACCOUNT FORM ================= */
+function AccountForm({ initial, onSave, onCancel }) {
+  const [name, setName] = useState(initial?.name || "");
+  const [company, setCompany] = useState(initial?.config?.company || "");
+  const [size, setSize] = useState(initial?.config?.accountSize || "");
+  const [duration, setDuration] = useState(initial?.config?.duration || 30);
+  const [marketType, setMarketType] = useState(initial?.config?.marketType || "CFD");
+  const [phase, setPhase] = useState(initial?.config?.phase || "evaluacion");
+
+  return (
+    <div className="space-y-4">
+      <h3 className="text-sm font-bold" style={{ color: T.accent }}>
+        {initial ? "Editar Cuenta" : "Nueva Cuenta"}
+      </h3>
+      <div className="space-y-3">
+        <div>
+          <label className="text-[11px] font-semibold block" style={{ color: T.mid }}>NOMBRE DE LA CUENTA</label>
+          <input
+            value={name}
+            onChange={e => setName(e.target.value)}
+            placeholder="ej. Apex 50k"
+            className="w-full rounded-xl px-3 py-2.5 text-sm outline-none mt-1"
+            style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+          />
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="text-[11px] font-semibold block" style={{ color: T.mid }}>EMPRESA</label>
+            <input
+              value={company}
+              onChange={e => setCompany(e.target.value)}
+              placeholder="ej. Apex"
+              className="w-full rounded-xl px-3 py-2.5 text-sm outline-none mt-1"
+              style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-semibold block" style={{ color: T.mid }}>CAPITAL (USD)</label>
+            <input
+              value={size}
+              onChange={e => setSize(e.target.value)}
+              placeholder="ej. 50000"
+              className="w-full rounded-xl px-3 py-2.5 text-sm outline-none mt-1"
+              style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+            />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="text-[11px] font-semibold block" style={{ color: T.mid }}>DURACIÓN (DÍAS)</label>
+            <input
+              type="number"
+              value={duration}
+              onChange={e => setDuration(Number(e.target.value))}
+              placeholder="30"
+              className="w-full rounded-xl px-3 py-2.5 text-sm outline-none mt-1"
+              style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+            />
+          </div>
+          <div>
+            <label className="text-[11px] font-semibold block" style={{ color: T.mid }}>MERCADO</label>
+            <select
+              value={marketType}
+              onChange={e => setMarketType(e.target.value)}
+              className="w-full rounded-xl px-3 py-2.5 text-sm mt-1 outline-none cursor-pointer"
+              style={{ background: T.surface2, color: T.hi, border: `1px solid ${T.border}` }}
+            >
+              <option value="CFD">CFD</option>
+              <option value="Futuros">Futuros</option>
+              <option value="Otro">Otro</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label className="text-[11px] font-semibold block mb-1" style={{ color: T.mid }}>FASE INICIAL</label>
+          <div className="flex gap-2">
+            {["evaluacion", "fondeada"].map(p => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => setPhase(p)}
+                className="flex-1 py-2 rounded-xl text-xs font-semibold border cursor-pointer"
+                style={{
+                  background: phase === p ? `${T.accent}22` : T.surface2,
+                  borderColor: phase === p ? T.accent : T.border,
+                  color: phase === p ? T.accent : T.mid,
+                }}
+              >
+                {p === "evaluacion" ? "Evaluación" : "Fondeada"}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <div className="flex gap-2 pt-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="flex-1 py-2.5 rounded-xl text-xs font-semibold border cursor-pointer"
+          style={{ borderColor: T.border, color: T.mid }}
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          onClick={() => onSave({ name, company, size, duration, marketType, phase })}
+          className="flex-1 py-2.5 rounded-xl text-xs font-semibold cursor-pointer text-black font-bold"
+          style={{ background: T.accent }}
+        >
+          Guardar
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ================= ACCOUNT MANAGER MODAL ================= */
+function AccountManagerModal({ state, setState, onClose }) {
+  const [editingAccount, setEditingAccount] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+  const accounts = state.accounts || [];
+
+  function handleSwitchAccount(accId) {
+    setState(s => ({
+      ...s,
+      currentAccountId: accId,
+    }));
+    onClose();
+  }
+
+  function handleCreateAccount(form) {
+    const id = `account-${Date.now()}`;
+    const newAcc = {
+      id,
+      name: form.name || form.company || "Nueva Cuenta",
+      config: {
+        duration: form.duration || 30,
+        accountName: form.name,
+        company: form.company,
+        accountSize: form.size,
+        marketType: form.marketType,
+        phase: form.phase,
+        currentDay: 1,
+        fundedSinceDay: null,
+        resultUnit: "both",
+        appName: "30 Days of Discipline",
+      },
+      rules: { evaluacion: defaultRules("ev"), fondeada: defaultRules("fd") },
+      days: {},
+      bestStreak: 0,
+    };
+    setState(s => ({
+      ...s,
+      currentAccountId: id,
+      accounts: [...s.accounts, newAcc],
+    }));
+    setCreating(false);
+  }
+
+  function handleSaveEditAccount(form) {
+    setState(s => {
+      const nextAccounts = s.accounts.map(acc => {
+        if (acc.id === editingAccount.id) {
+          return {
+            ...acc,
+            name: form.name || form.company || acc.name,
+            config: {
+              ...acc.config,
+              duration: form.duration || acc.config.duration,
+              accountName: form.name,
+              company: form.company,
+              accountSize: form.size,
+              marketType: form.marketType,
+              phase: form.phase,
+            },
+          };
+        }
+        return acc;
+      });
+      return { ...s, accounts: nextAccounts };
+    });
+    setEditingAccount(null);
+  }
+
+  function handleDeleteAccount(accId) {
+    setState(s => {
+      const nextAccounts = s.accounts.filter(a => a.id !== accId);
+      let nextActiveId = s.currentAccountId;
+      if (nextActiveId === accId) {
+        nextActiveId = nextAccounts[0]?.id || null;
+      }
+      return {
+        ...s,
+        currentAccountId: nextActiveId,
+        accounts: nextAccounts,
+      };
+    });
+    setConfirmDeleteId(null);
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center px-4"
+      style={{ background: "#00000090" }}
+    >
+      <div
+        className="w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 max-h-[85vh] overflow-y-auto"
+        style={{ background: T.surface, border: `1px solid ${T.border}`, color: T.hi }}
+      >
+        <div className="flex items-center justify-between mb-4 pb-2 border-b" style={{ borderColor: T.border }}>
+          <h2 className="text-sm font-bold">Gestión de Cuentas</h2>
+          <button onClick={onClose} className="text-xl leading-none cursor-pointer" style={{ color: T.low }}>✕</button>
+        </div>
+
+        {creating ? (
+          <AccountForm onSave={handleCreateAccount} onCancel={() => setCreating(false)} />
+        ) : editingAccount ? (
+          <AccountForm initial={editingAccount} onSave={handleSaveEditAccount} onCancel={() => setEditingAccount(null)} />
+        ) : confirmDeleteId ? (
+          <div className="text-center py-4">
+            <span className="text-3xl">⚠️</span>
+            <h3 className="font-bold mt-2 text-sm" style={{ color: T.red }}>¿Eliminar esta cuenta?</h3>
+            <p className="text-xs mt-1 mb-5 leading-relaxed" style={{ color: T.mid }}>
+              Se perderán todos los días registrados y estadísticas asociadas de forma irreversible.
+            </p>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setConfirmDeleteId(null)}
+                className="flex-1 py-2 rounded-xl text-xs font-semibold border cursor-pointer"
+                style={{ borderColor: T.border, color: T.mid }}
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => handleDeleteAccount(confirmDeleteId)}
+                className="flex-1 py-2 rounded-xl text-xs font-semibold cursor-pointer text-white font-bold"
+                style={{ background: T.red }}
+              >
+                Sí, eliminar
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="space-y-2 max-h-[40vh] overflow-y-auto pr-1">
+              {accounts.map(acc => {
+                const isActive = acc.id === state.currentAccountId;
+                const stats = computeStats({ config: acc.config, days: acc.days });
+                return (
+                  <div
+                    key={acc.id}
+                    className="flex items-center justify-between gap-3 p-3 rounded-xl border transition-all"
+                    style={{
+                      background: isActive ? `${T.accent}08` : T.surface2,
+                      borderColor: isActive ? T.accent : T.border,
+                    }}
+                  >
+                    <div
+                      className="flex-1 text-left cursor-pointer"
+                      onClick={() => handleSwitchAccount(acc.id)}
+                    >
+                      <div className="font-semibold text-sm flex items-center gap-2">
+                        {acc.name}
+                        {isActive && <span className="text-[10px] px-2 py-0.5 rounded-full font-bold" style={{ background: `${T.accent}20`, color: T.accent }}>ACTIVA</span>}
+                      </div>
+                      <div className="text-[11px] mt-0.5" style={{ color: T.low }}>
+                        {acc.config.company || "Sin empresa"} · {acc.config.phase === "fondeada" ? "Fondeada" : "Evaluación"}
+                      </div>
+                      <div className="text-[11px] font-semibold mt-1" style={{ color: T.mid }}>
+                        Progreso: Día {acc.config.currentDay - 1}/{acc.config.duration} · Disc: {stats.disciplinePct}%
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => setEditingAccount(acc)}
+                        className="p-1.5 hover:bg-opacity-15 rounded-lg text-xs font-medium cursor-pointer"
+                        style={{ color: T.accent }}
+                        title="Editar"
+                      >
+                        ✏️
+                      </button>
+                      {accounts.length > 1 && (
+                        <button
+                          onClick={() => setConfirmDeleteId(acc.id)}
+                          className="p-1.5 hover:bg-opacity-15 rounded-lg text-xs font-medium cursor-pointer"
+                          style={{ color: T.red }}
+                          title="Eliminar"
+                        >
+                          🗑️
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              onClick={() => setCreating(true)}
+              className="w-full py-3 rounded-xl text-xs font-bold border border-dashed transition-all hover:bg-opacity-10 cursor-pointer"
+              style={{
+                color: T.accent,
+                borderColor: T.accent,
+                background: `${T.accent}05`,
+              }}
+            >
+              + Agregar Nueva Cuenta
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
